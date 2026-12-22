@@ -181,9 +181,9 @@ def freeze(row, item, role):
     return case
 
 
-def certify(case, item, decision):
+def certify(case, item, decision, *, external=True):
     """A local reviewer attests applicability and the factual rubric, never model votes."""
-    from local import safe
+    from local import safe, present
 
     if (
         decision.get("case") != case["binding"]
@@ -206,7 +206,8 @@ def certify(case, item, decision):
     if not lines or not set(lines) <= allowed or item["interrupted"] or item["gaps"]:
         raise ValueError("missing independent historical evidence")
     if not all(
-        safe(decision[k]) and decision[k] not in ("未知", "unknown")
+        (safe if external else present)(decision[k])
+        and decision[k] not in ("未知", "unknown")
         for k in ("facts", "criterion")
     ):
         raise ValueError("review anonymous facts and criterion")

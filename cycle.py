@@ -10,7 +10,7 @@ from history import scan, fingerprint
 from cases import contract, certify, freeze, split, state, serial
 from strata import desktop
 from ledger import experience
-from local import collect, cluster
+from local import collect, cluster, export_summary, ExportBlocked
 
 from replay import digest, experiment, write
 import jev
@@ -26,15 +26,13 @@ def private(path):
     return root
 
 
-def prepare(root, items, target, role=None):
+def prepare(root, items, target, role=None, *, external=False, cfg=None):
+    version = role["version"] if role else "discovery"
     index = {}
+    rejected = {}
     for item in items:
-        path = (
-            root
-            / "drafts"
-            / (role["version"] if role else "discovery")
-            / (item["id"] + ".json")
-        )
+        name = item["id"] + ".json"
+        path = root / "local" / "drafts" / version / name
         if not path.exists():
             continue
         row = json.loads(path.read_text())
@@ -42,10 +40,43 @@ def prepare(root, items, target, role=None):
             raise ValueError("source mismatch")
         if not row.get("summary"):
             continue
-        summary = state(row, item)
+        if external:
+            copy = private(root / "exports" / version) / name
+            binding = digest(serial(row))
+            try:
+                saved = json.loads(copy.read_text()) if copy.exists() else {}
+                if saved.get("binding") != binding:
+                    if cfg is None:
+                        rejected[item["id"]] = "needs export preparation"
+                        continue
+                    saved = dict(
+                        binding=binding, summary=export_summary(cfg, item, row)
+                    )
+                    write(copy, saved)
+                row = dict(row, summary=saved["summary"])
+                summary = state(row, item)
+            except ExportBlocked as exc:
+                rejected[item["id"]] = dict(field=exc.field, reason=exc.reason)
+                continue
+            except (
+                ValueError,
+                KeyError,
+                TypeError,
+                RuntimeError,
+                OSError,
+                AttributeError,
+                IndexError,
+            ) as exc:
+                rejected[item["id"]] = type(exc).__name__
+                continue
+        else:
+            summary = serial(row["summary"])
         index[item["id"]] = (row, item, summary)
     outgoing = sorted(set(s for _, _, s in index.values()))
-    write(root / "preview.json", [json.loads(s) for s in outgoing])
+    folder = root if external else root / "local"
+    if external:
+        write(folder / "export-blocked.json", rejected)
+    write(folder / "preview.json", [json.loads(s) for s in outgoing])
     return index, digest(serial([target, outgoing]))
 
 
@@ -54,7 +85,7 @@ def cluster_index(root, index, cfg):
     path = root / "clusters.json"
     groups = json.loads(path.read_text()) if path.exists() else []
     if sorted(p for group in groups for p in group) != patterns:
-        if not cfg:
+        if cfg is None:
             raise ValueError("Build local clusters first")
         groups = cluster(cfg, patterns)
         write(path, groups)
@@ -154,13 +185,22 @@ def main():
     parser.add_argument("--round", default="1")
     parser.add_argument("--summary-only", action="store_true")
     parser.add_argument("--jev", action="store_true")
+    parser.add_argument("--prepare-export", action="store_true")
+    parser.add_argument(
+        "--export-skill", type=Path, help="Anonymous copy for external evaluation"
+    )
     parser.add_argument("--approve")
-    parser.add_argument("--skill", type=Path, help="Reviewed anonymous snapshot only")
+    parser.add_argument("--skill", type=Path, help="Local Skill copy")
     parser.add_argument("--model")
     args = parser.parse_args()
     os.umask(0o077)
     root = private(args.root)
-    if bool(args.model) != bool(args.skill):
+    external = bool(args.prepare_export or args.approve)
+    if args.prepare_export and not args.desktop:
+        parser.error("Use desktop Strata to prepare export")
+    if external and args.skill and not args.export_skill:
+        parser.error("Provide --export-skill with a reviewed anonymous copy")
+    if external and bool(args.model) != bool(args.skill):
         parser.error("Use --model and --skill together")
     if args.approve and args.desktop:
         parser.error("Finish local extraction before approval")
@@ -207,9 +247,12 @@ def main():
         r"(?m)^name: *" + re.escape(args.target) + r" *$", skill
     ):
         parser.error("Skill does not match target")
+    local_role = contract(args.target, skill) if skill else None
+    if external and local_role:
+        skill = args.export_skill.read_text()
     if (
         skill
-        and not args.desktop
+        and external
         and re.search(
             r"https?://|/Users/|(?:\d+\.){3}\d+|(?:密码|token|password|secret)\s*[:=]",
             skill,
@@ -218,31 +261,40 @@ def main():
     ):
         parser.error("Sanitize the skill snapshot")
     role = contract(args.target, skill) if skill else None
+    local = private(root / "local")
+    folder = root if external else local
     if role:
-        write(root / ("role-" + role["version"] + ".json"), role)
-    cfg = desktop(args.desktop, root) if args.desktop else None
-    if cfg:
+        write(folder / ("role-" + role["version"] + ".json"), role)
+    cfg = desktop(args.desktop, local) if args.desktop else None
+    if cfg and not external:
         cfg["evidence"] = not args.summary_only
         collect(
             eligible,
             cfg,
-            root / "drafts" / (role["version"] if role else "discovery"),
+            local / "drafts" / (role["version"] if role else "discovery"),
             args.limit,
             role,
         )
-    index, approval = prepare(root, eligible, args.target, role)
-    topics = cluster_index(root, index, cfg)
+    index, approval = prepare(
+        root, eligible, args.target, local_role, external=external, cfg=cfg
+    )
+    topics = cluster_index(folder, index, cfg)
     previews = []
     if role:
         for row, item, _ in index.values():
             case = freeze(row, item, role)
-            review = root / "reviews" / role["version"] / (case["id"] + ".json")
+            review = folder / "reviews" / role["version"] / (case["id"] + ".json")
             if review.exists():
-                case = certify(case, item, json.loads(review.read_text()))
+                case = certify(
+                    case, item, json.loads(review.read_text()), external=external
+                )
             case["topic"] = topics[case["pattern"]]
             row["_case"] = case
             previews.append(case)
-        write(root / "review-preview.json", previews)
+        write(folder / "review-preview.json", previews)
+    if not external:
+        print("Local drafts", len(index), "groups", len(set(topics.values())))
+        return
     registry = root / ("partitions-" + fingerprint(args.target) + ".json")
     locks = json.loads(registry.read_text()) if registry.exists() else {}
     planned = split(previews, locks)
@@ -251,7 +303,7 @@ def main():
     token = digest(
         serial(
             [
-                "blind-v2",
+                "separate-export-v1",
                 approval,
                 memory,
                 locks,
