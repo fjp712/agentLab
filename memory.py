@@ -1,4 +1,4 @@
-"""Keep native library entries outside run_domain's per-stream retention scope."""
+"""Seed one native task from the Skill's frozen cross-week library."""
 
 import json
 import os
@@ -62,40 +62,29 @@ def remember(root, target, folder, keys):
         atomic_json(path, entries)
 
 
-def seeded_stream(root, folder, adapter, prop):
+def seeded_task(root, folder, adapter, prop):
     from harness2.core.schedule import run_task
 
-    keys = adapter.tasks()
+    (key,) = adapter.tasks()
     target = adapter.target
-    prior = snapshot(root, target, folder, keys)
+    prior = snapshot(root, target, folder, [key])
     lib = library(folder / "library/seq", target)
     lib.retain(list(prior))
-    for key, value in prior.items():
-        lib.add(key, **{k: v for k, v in value.items() if k != "origin"})
-    rows = []
-    for key in keys:
-        before = len(lib.entries())
-        result = run_task(
-            key,
-            1,
-            adapter=adapter,
-            prop=prop,
-            runs_root=adapter.spec.runs_root,
-            library=lib,
-            modes=("seq",),
-        )
-        rows.append(
-            dict(task=key, status=result.status, library_entries_before={"seq": before})
-        )
-        print(target, len(rows), "/", len(keys), result.status, flush=True)
-        if result.status not in ("ok", "skipped"):
-            break
-    done = sum(row["status"] in ("ok", "skipped") for row in rows)
+    for prior_id, value in prior.items():
+        lib.add(prior_id, **{k: v for k, v in value.items() if k != "origin"})
+    result = run_task(
+        key,
+        1,
+        adapter=adapter,
+        prop=prop,
+        runs_root=adapter.spec.runs_root,
+        library=lib,
+        modes=("seq",),
+    )
     return dict(
         domain=target,
-        n_tasks=len(keys),
-        tasks=rows,
-        done=done,
-        failed=len(keys) - done,
+        task=key,
+        status=result.status,
+        failed=result.status not in ("ok", "skipped"),
         prior=list(prior),
     )

@@ -1,106 +1,125 @@
-from unittest import TestCase
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from unittest import TestCase
 from unittest.mock import patch
-from stream import run
-from conversations import serial
+from tempfile import TemporaryDirectory
 import json
+from stream import run, frozen
+from conversations import serial, digest
+from archive_reader import manifest
 
 SKILL = "---\nname: audit\ndescription: Review work\n---\nReport.\n"
 
 
-class Stream(TestCase):
-    def test_native(self):
-        calls = []
+def samples(*names):
+    tasks = {}
+    for name in names:
+        content = (
+            serial(
+                [
+                    name,
+                    None,
+                    2,
+                    dict(
+                        type="response_item",
+                        payload=dict(
+                            type="message", role="user", content="private-" + name
+                        ),
+                    ),
+                ]
+            )
+            + "\n"
+        )
+        tasks[digest(content)[:24]] = dict(
+            content=content, root=name, threads=[name], events=1
+        )
+    return tasks
 
-        def fake(prompt, model, **options):
-            calls.append(prompt)
+
+class Stream(TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.calls = []
+
+        def fake(prompt, model, archive, trace):
+            files = manifest(archive)
+            assert (
+                "private-" not in prompt
+                and "previous-lesson" not in prompt
+                and "Report." not in prompt
+            )
+            assert "source/INDEX.md" in files
+            self.calls.append(files)
+            trace.write_text(serial(dict(action="read", path="source/INDEX.md")) + "\n")
             return dict(
-                answer="done",
+                answer="example",
                 changes=[dict(old="Report.", new="Check sources. Report.")],
                 notes="observed",
-                text="<experience>cue: task\nlesson: keep evidence\nevidence: source cited\nconfidence: provisional</experience>",
-            ), {}
+                text="<experience>cue: task\nlesson: previous-lesson\nevidence: cited\nconfidence: provisional</experience>",
+            ), dict(
+                usage=dict(input_tokens=123, cached_input_tokens=23, output_tokens=9)
+            )
 
-        with TemporaryDirectory() as tmp, patch("stream.invoke", fake):
-            tasks = {
-                k: dict(
-                    content=serial(
-                        [
-                            k,
-                            None,
-                            2,
-                            dict(
-                                type="response_item",
-                                payload=dict(role="user", content="audit"),
-                            ),
-                        ]
-                    ),
-                    threads=[k],
-                    root=k,
+        mock = patch("stream.invoke", fake)
+        self.addCleanup(mock.stop)
+        mock.start()
+
+    def test_single(self):
+        tasks = samples("a", "b", "c", "d", "e")
+        folder = run(self.root, "audit", SKILL, "m", tasks, "1")
+        self.assertEqual(len(self.calls), 8)
+        self.assertTrue(
+            all(sum(p.endswith("events.jsonl") for p in f) == 5 for f in self.calls)
+        )
+        self.assertTrue(any("rollouts/base1.md" in f for f in self.calls))
+        self.assertTrue(any(any(p.startswith("pool/") for p in f) for f in self.calls))
+        self.assertIn("Check sources.", (folder / "SKILL.md").read_text())
+        report = json.loads((folder / "report.json").read_text())
+        self.assertFalse(report["fallback"])
+        self.assertEqual(report["tokens"]["total"], 8 * 132)
+        self.assertEqual(len(report["calls"]), 8)
+        self.assertEqual(report["calls"]["base1"]["opened"], ["source/INDEX.md"])
+        self.assertEqual(run(self.root, "audit", SKILL, "m", tasks, "1"), folder)
+        self.assertEqual(len(self.calls), 8)
+
+    def test_cross_week_and_isolation(self):
+        run(self.root, "audit", SKILL, "m", samples("a"), "1")
+        self.calls.clear()
+        run(self.root, "audit", SKILL, "m", samples("b"), "1")
+        self.assertIn("library/INDEX.md", self.calls[1])
+        self.assertTrue(any(p.endswith("EXPERIENCE.md") for p in self.calls[1]))
+        self.assertNotIn("library/INDEX.md", self.calls[0])
+        self.calls.clear()
+        run(self.root, "other", SKILL.replace("audit", "other"), "m", samples("b"), "1")
+        self.assertFalse(any("library/INDEX.md" in f for f in self.calls))
+
+    def test_frozen(self):
+        folder = self.root / ("a" * 64)
+        asset = folder / "base/.agents/skills/audit/SKILL.md"
+        asset.parent.mkdir(parents=True)
+        asset.write_text(SKILL)
+        tasks = samples("a", "b")
+        for k, t in tasks.items():
+            p = folder / "sources" / k / "events.jsonl"
+            p.parent.mkdir(parents=True)
+            p.write_text(t["content"])
+        (folder / "report.json").write_text(
+            serial(
+                dict(
+                    base=digest(SKILL),
+                    domain="audit",
+                    failed=0,
+                    n_tasks=2,
+                    tasks=[dict(task=k) for k in tasks],
                 )
-                for k in ("first", "second")
-            }
-            folder = run(Path(tmp), "audit", SKILL, "fake", tasks, "1")
-            report = json.loads((folder / "report.json").read_text())
-            self.assertEqual(report["done"], 2)
-            self.assertEqual(len(calls), 16)
-            self.assertIn("keep evidence", calls[9])
-            self.assertIn(SKILL.splitlines()[-1], calls[8])
-            self.assertEqual(
-                (folder / "base/.agents/skills/audit/SKILL.md").read_text(), SKILL
             )
-            self.assertNotIn("Check sources.", calls[8])
-            self.assertEqual(report["tasks"][1]["library_entries_before"], {"seq": 1})
-            self.assertEqual(run(Path(tmp), "audit", SKILL, "fake", tasks, "1"), folder)
-            self.assertEqual(len(calls), 16)
-            self.assertEqual(
-                json.loads((folder / "report.json").read_text())["tasks"][0]["status"],
-                "skipped",
-            )
-
-    def test_no_entry(self):
-        with (
-            TemporaryDirectory() as tmp,
-            patch(
-                "stream.invoke",
-                return_value=(
-                    dict(
-                        answer="unchanged",
-                        changes=[],
-                        notes="no reason",
-                        text="NO_ENTRY",
-                    ),
-                    {},
-                ),
-            ),
-        ):
-            tasks = {
-                "one": dict(
-                    content=serial(
-                        [
-                            "one",
-                            None,
-                            2,
-                            dict(
-                                type="response_item",
-                                payload=dict(role="user", content="audit"),
-                            ),
-                        ]
-                    ),
-                    threads=["one"],
-                    root="one",
-                )
-            }
-            folder = run(Path(tmp), "audit", SKILL, "fake", tasks, "1")
-            self.assertFalse(list((folder / "library").rglob("EXPERIENCE.md")))
-            self.assertEqual(
-                next((folder / "runs").glob("**/harnesses/c1/**/SKILL.md")).read_text(),
-                SKILL,
-            )
-
-    def test_no_tasks(self):
-        with TemporaryDirectory() as tmp, patch("stream.invoke") as model:
-            with self.assertRaises(ValueError):
-                run(Path(tmp), "audit", SKILL, "fake", {}, "1")
-            model.assert_not_called()
+        )
+        self.assertEqual(
+            frozen(self.root, folder.name, "audit", {"other"}), (SKILL, tasks)
+        )
+        with self.assertRaises(ValueError):
+            frozen(self.root, folder.name, "audit", {"b"})
+        p.write_text("changed")
+        with self.assertRaises(ValueError):
+            frozen(self.root, folder.name, "audit", {"other"})

@@ -81,6 +81,8 @@ class Archive(TestCase):
     def test_reader(self):
         data = self.root / "archive"
         data.write_text("one\ntwo data:image/png;base64,YQ==\n" + "x" * 20000)
+        bundle = self.root / "files.json"
+        bundle.write_text(serial({"demo": str(data)}))
         calls = [
             ("read", dict(start=2)),
             ("image", dict(number=1)),
@@ -90,21 +92,25 @@ class Archive(TestCase):
             ("shell", dict(command="no")),
         ]
         requests = "\n".join(
-            serial(dict(id=i, method="tools/call", params=dict(name=k, arguments=v)))
+            serial(
+                dict(
+                    id=i,
+                    method="tools/call",
+                    params=dict(name=k, arguments=dict(path="demo", count=1, **v)),
+                )
+            )
             for i, (k, v) in enumerate(calls)
         )
         with (
             patch("sys.stdin", io.StringIO(requests)),
             patch("sys.stdout", new_callable=io.StringIO) as out,
         ):
-            serve(data, self.root / "trace")
+            serve(bundle, self.root / "trace")
             responses = [json.loads(line) for line in out.getvalue().splitlines()]
         self.assertIn("[image 1]", responses[0]["result"]["content"][0]["text"])
         self.assertEqual(responses[1]["result"]["content"][0]["data"], "YQ==")
         self.assertEqual(responses[2]["result"]["content"][0]["text"], "[1]")
-        self.assertTrue(
-            responses[3]["result"]["content"][0]["text"].endswith("x" * 4000)
-        )
+        self.assertIn("x" * 4000, responses[3]["result"]["content"][0]["text"])
         self.assertTrue(all("error" in r for r in responses[-2:]))
 
     def test_rollback(self):
@@ -149,7 +155,9 @@ class Archive(TestCase):
             ),
         ) as call:
             with self.assertRaisesRegex(CallError, "tool_use"):
-                invoke("fake", "fake", archive=self.root / "a", trace=self.root / "b")
+                invoke(
+                    "fake", "fake", archive={"source": self.root}, trace=self.root / "b"
+                )
             args = call.call_args.args[0]
             self.assertIn("--ignore-user-config", args)
             self.assertIn("read-only", args)
@@ -157,3 +165,44 @@ class Archive(TestCase):
             self.assertIn("unified_exec", args)
             self.assertIn('web_search="disabled"', args)
             self.assertIn("multi_agent", args)
+
+    def test_workspace_allowlist(self):
+        from archive_reader import manifest
+
+        source = self.root / "allowed"
+        source.mkdir()
+        secret = self.root / "outside"
+        secret.write_text("not mounted")
+        (source / "escape").symlink_to(secret)
+        (source / "INDEX.md").write_text("safe")
+        bundle = self.root / "manifest"
+        files = manifest({"library": source})
+        self.assertEqual(list(files), ["library/INDEX.md"])
+        bundle.write_text(serial(files))
+        paths = [
+            "context/library/INDEX.md",
+            "library/escape",
+            "../outside",
+            str(secret),
+        ]
+        calls = "\n".join(
+            serial(
+                dict(
+                    id=i,
+                    method="tools/call",
+                    params=dict(name="read", arguments=dict(path=p)),
+                )
+            )
+            for i, p in enumerate(paths)
+        )
+        with (
+            patch("sys.stdin", io.StringIO(calls)),
+            patch("sys.stdout", new_callable=io.StringIO) as output,
+        ):
+            serve(bundle, self.root / "trace")
+            results = [json.loads(line) for line in output.getvalue().splitlines()]
+        self.assertIn("safe", results[0]["result"]["content"][0]["text"])
+        self.assertTrue(all("error" in row for row in results[1:]))
+        self.assertEqual(
+            json.loads((self.root / "trace").read_text())["path"], "library/INDEX.md"
+        )

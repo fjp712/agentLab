@@ -1,11 +1,11 @@
 # Agent Lab
 
-手动指定一个 Skill，将最近七个自然日的相关 Codex 会话交给 [Harness²](https://github.com/google-research/harness2) 逐组模拟。每组从同一份基线开始，原生调度器组织提议、试用、组合和反思，同一 Skill 可跨周复用经验。最后增加一个文档整合任务，输出统一候选和相对基线的差异。
+一个 Skill，一次 Harness² 任务，一份候选。将最近七个自然日内匹配的完整会话作为同一任务的材料。模型通过只读工具查阅原生工作目录，按需打开会话、历史经验、候选、执行轨迹和交付物。采用原生 Propose、Probe、Compose、Reflect，保留跨周经验。
 
 ~~~sh
 ./agentlab --skill verify-implementation
-# 仅整合已完成的试验，不重跑历史任务
-./agentlab --skill verify-implementation --integrate "$STREAM"
+# 使用旧实验的原版与会话快照，仅运行一个新任务
+./agentlab --skill verify-implementation --from-stream "$STREAM"
 ~~~
 
 需要 uv、已登录的 Codex CLI 和排除线程配置。命令使用外部模型。**模型可读取完整 Skill 与匹配会话中的原文、工具结果、代码、凭据和内嵌图片。** 仅在信任所选模型接收这些内容时使用。模拟不会重放历史命令、访问业务系统或自动替换已安装技能。

@@ -42,9 +42,13 @@ def invoke(prompt, model, timeout=600, *, archive=None, trace=None):
         ):
             cmd.extend(["--disable", feature])
         if archive is not None:
+            from archive_reader import manifest
+
+            workspace = Path(tmp) / "files.json"
+            workspace.write_text(json.dumps(manifest(archive)))
             args = [
                 str(Path(__file__).with_name("archive_reader.py").resolve()),
-                str(archive.resolve()),
+                str(workspace),
                 str(trace.resolve()),
             ]
             cmd.extend(
