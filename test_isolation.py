@@ -1,4 +1,5 @@
 import json
+from contextlib import nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -14,17 +15,15 @@ def result(verdict):
 
 class Isolation(TestCase):
     def test_threshold(self):
-        for third in ("confounded", "no observed effect", "helped"):
-            self.assertTrue(passes([ROWS, result(third), ROWS], "audit"))
-        for third in ("hurt", "unrecognized"):
-            self.assertFalse(passes([ROWS, ROWS, result(third)], "audit"))
-        self.assertFalse(passes([ROWS, ROWS], "audit"))
-        self.assertFalse(passes([ROWS, ROWS, ROWS + "\n" + result("hurt")], "audit"))
-        self.assertFalse(
-            passes([ROWS, result("confounded"), result("confounded")], "audit")
-        )
+        rows = [result("confounded")] * 3
+        self.assertTrue(passes(rows, "audit", ROWS))
+        for decision in ("hurt", "confounded", "no observed effect", "unrecognized"):
+            self.assertFalse(passes([ROWS] * 3, "audit", result(decision)))
+        self.assertFalse(passes(rows[:2], "audit", ROWS))
+        self.assertFalse(passes([ROWS, ROWS, result("hurt")], "audit", ROWS))
 
     def setUp(self):
+        self.synthetic = True
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
@@ -50,10 +49,22 @@ class Isolation(TestCase):
             return dict(
                 notes="test",
                 edits=self.edits,
-                text="<edits>\n" + result("confounded") + "\n</edits>\nNO_ENTRY",
+                text="<edits>\n"
+                + (
+                    ROWS
+                    if "independent_rollouts" in prompt
+                    and getattr(self, "positive", False)
+                    else result("confounded")
+                )
+                + "\n</edits>\nNO_ENTRY",
             ), {}
 
-        with patch("optimize.invoke", fake):
+        with (
+            patch("optimize.invoke", fake),
+            patch("isolation.review", return_value=ROWS)
+            if self.synthetic
+            else nullcontext(),
+        ):
             return weekly(
                 self.root, self.path, "mock", [item(1), item(2)], apply=not preview
             )
@@ -79,11 +90,12 @@ class Isolation(TestCase):
         self.assertEqual(install(self.path, folder, rollback=True), "rolled_back")
         self.assertEqual(self.path.read_text(), SKILL)
         for stage in ("merged", "edit-1"):
-            path = next(folder.glob(stage + "/*/1/result.json"))
+            path = next(self.root.glob("*/" + stage + "/*/1/result.json"))
             saved = path.read_bytes()
             path.write_text(json.dumps({"rows": result("hurt")}))
             with self.assertRaisesRegex(ValueError, "evidence"):
-                install(self.path, folder)
+                with patch("isolation.review", return_value=ROWS):
+                    install(self.path, folder)
             path.write_bytes(saved)
 
     def test_merged_hurt(self):
@@ -94,6 +106,7 @@ class Isolation(TestCase):
         self.assertFalse(list(self.root.glob("*/backup.md")))
 
     def test_native_no_survivors_skip_merge(self):
+        self.synthetic = False
         self.edits = self.edits[:1]
         self.assertEqual(self.run_week(), "keep_baseline")
         self.assertEqual(len(list(self.root.glob("*/edit-1/*/*/result.json"))), 3)
@@ -126,3 +139,23 @@ class Isolation(TestCase):
             self.assertEqual(compare.call_count, 6)
         self.assertNotIn("Dependent.", self.path.read_text())
         self.assertIn("Keep A.", self.path.read_text())
+
+    def test_native_summary_reuses_rounds_and_verifies_install(self):
+        self.synthetic = False
+        self.positive = True
+        self.edits = self.edits[:1]
+        self.assertEqual(self.run_week(True), "supported")
+        folder = next(self.root.glob("*/merged/*/summary.json")).parents[2]
+        with (
+            patch("isolation.compare", side_effect=AssertionError),
+            patch("isolation.aggregate", side_effect=AssertionError),
+        ):
+            self.assertEqual(self.run_week(), "installed")
+        self.assertEqual(install(self.path, folder, rollback=True), "rolled_back")
+        summary = next(folder.glob("merged/*/summary.json"))
+        record = json.loads(summary.read_text())
+        record["rows"] = result("hurt")
+        summary.write_text(json.dumps(record))
+        with self.assertRaisesRegex(ValueError, "Changed summary"):
+            install(self.path, folder)
+        self.assertEqual(self.path.read_text(), SKILL)

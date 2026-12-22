@@ -226,6 +226,7 @@ def weekly(root, path, model, items, *, apply=True, iteration="1"):
 
         folder, report = isolate(folder, report, raw, model, training)
         print("Comparisons", report["scores"])
+        print("Summaries", report["summaries"])
         print("Report", folder / "report.json")
     if apply and report["decision"] == "supported":
         if (folder / "rolled_back.json").exists():

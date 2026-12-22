@@ -13,6 +13,7 @@ from optimize import Conversation, NativeEditor, edit
 from outbound import project
 from replay import digest, write
 from weekly import verdicts
+from pooled import aggregate, pairs
 
 ROUNDS = (1, 2, 3)
 
@@ -30,14 +31,37 @@ def vote(rows, target):
     return "unknown"
 
 
-def passes(rows, target):
+def passes(rows, target, summary):
     votes = [vote(row, target) for row in rows]
     return (
         len(votes) == 3
-        and votes.count("helped") >= 2
         and "hurt" not in votes
         and "unknown" not in votes
+        and vote(summary, target) == "helped"
     )
+
+
+def summary_id(source):
+    return digest(serial(["pooled-v1", source.name]))
+
+
+def review(folder, source, stage, target, visible, changed, model=None, training=None):
+    paths = [evidence(source, stage, changed, n) for n in ROUNDS]
+    requests = [t["prefix"] for t in training] if training else None
+    data = pairs(paths, target, visible, changed, requests)
+    key = digest(serial([visible, changed, data]))
+    result = folder / stage / key / "summary.json"
+    if not result.exists() and training:
+        result.parent.mkdir(parents=True, exist_ok=True)
+        work = Path(tempfile.mkdtemp(dir=result.parent))
+        rows = aggregate(work, visible, changed, model, training, data)
+        write(work / "review.json", dict(rows=rows, run=work.name))
+        (work / "review.json").replace(result)
+    record = json.loads(result.read_text())
+    native = result.parent / record["run"] / "reflection/seq1/edits.md"
+    if native.read_text() != record["rows"]:
+        raise ValueError("Changed summary evidence")
+    return record["rows"]
 
 
 def compare(work, visible, changed, model, training, number):
@@ -50,6 +74,10 @@ def compare(work, visible, changed, model, training, number):
     for label, folder in arms if number % 2 else reversed(arms):
         run = adapter.execute(adapter.key, folder, label)
         views[label] = RunView(label, label, run, True, True)
+    return reflect(work, adapter, views)
+
+
+def reflect(work, adapter, views, extra=""):
     selection = Selection(
         task_id=adapter.key,
         mode="seq",
@@ -57,7 +85,8 @@ def compare(work, visible, changed, model, training, number):
         chosen_label="c1",
         chosen_run_id="c1",
         ok=True,
-        why="Fixed experimental assignment only. No preference or deployment. Compare base1 and c1 on identical requests. Assess the complete SKILL.md diff as one intervention in one c1 row. Hidden historical outcomes are unavailable to both responders. Judge observable differences only.",
+        why="Fixed experimental assignment only. No preference or deployment. Compare base1 and c1 on identical requests. Assess the complete SKILL.md diff as one intervention in one c1 row. Hidden historical outcomes are unavailable to both responders. Judge observable differences only. "
+        + extra,
     )
     reflect_adoption(
         adapter.key,
@@ -91,17 +120,23 @@ def confirmed(folder, report, raw):
     parent = json.loads((folder.parent / report["parent"] / "report.json").read_text())
     target = Path(report["path"]).parent.name
 
+    source = folder.parent / trial_id(report["parent"], parent)
+
     def check(stage, ops):
         _, changed = variant(raw, ops)
         rows = [
-            json.loads(evidence(folder, stage, changed, n).read_text())["rows"]
+            json.loads(evidence(source, stage, changed, n).read_text())["rows"]
             for n in ROUNDS
         ]
-        return passes(rows, target)
+        return passes(
+            rows,
+            target,
+            review(folder, source, stage, target, project(raw) + "\n", changed),
+        )
 
     ids = report["selected"]
     return (
-        folder.name == trial_id(report["parent"], parent)
+        folder.name == summary_id(source)
         and parent["base"] == digest(raw)
         and parent["path"] == report["path"]
         and bool(ids)
@@ -117,16 +152,17 @@ def isolate(parent, report, raw, model, training):
     ops = report["edits"]
     if digest(raw) != report["base"] or digest(edit(raw, ops)) != report["candidate"]:
         raise ValueError("Parent snapshot mismatch")
-    folder = parent.parent / trial_id(parent.name, report)
+    source = parent.parent / trial_id(parent.name, report)
+    folder = parent.parent / summary_id(source)
     folder.mkdir(mode=0o700, exist_ok=True)
-    print("Isolation trial", folder.name, flush=True)
+    print("Summary trial", folder.name, flush=True)
     if (folder / "report.json").exists():
         return folder, json.loads((folder / "report.json").read_text())
     visible = project(raw) + "\n"
     target = Path(report["path"]).parent.name
 
     def run(stage, changed, n):
-        result = evidence(folder, stage, changed, n)
+        result = evidence(source, stage, changed, n)
         if not result.exists():
             result.parent.mkdir(parents=True, exist_ok=True)
             work = Path(tempfile.mkdtemp(dir=result.parent))
@@ -138,6 +174,7 @@ def isolate(parent, report, raw, model, training):
         return rows
 
     scores = {}
+    summaries = {}
     selected = []
     merged = None
     with ThreadPoolExecutor(max_workers=3) as pool:
@@ -151,7 +188,12 @@ def isolate(parent, report, raw, model, training):
             jobs = [pool.submit(run, stage, changed, n) for n in ROUNDS]
             rows = [job.result() for job in jobs]
             scores[stage] = [vote(row, target) for row in rows]
-            return updated if passes(rows, target) else None
+            summary = review(
+                folder, source, stage, target, visible, changed, model, training
+            )
+            summaries[stage] = vote(summary, target)
+            print(stage, "summary", summaries[stage], flush=True)
+            return updated if passes(rows, target, summary) else None
 
         for i, op in enumerate(ops):
             if trial(f"edit-{i + 1}", [op]):
@@ -168,6 +210,8 @@ def isolate(parent, report, raw, model, training):
         candidate=digest(candidate),
         selected=selected,
         scores=scores,
+        summaries=summaries,
+        source=source.name,
         edits=edits if accepted else [],
         decision="supported" if accepted else "keep_baseline",
     )
