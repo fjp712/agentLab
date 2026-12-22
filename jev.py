@@ -1,40 +1,13 @@
-"""Optional TypeSafe Jev routing. Only shipped examples and enum labels can leave this process."""
+"""Optional TypeSafe Jev routing. Only reviewed summaries enter this client."""
 
-import argparse
 import http.client
 import json
 import os
 import re
 from pathlib import Path
 
-from daily import SUMMARIES
-from history import FORMAT, report
-
 MODEL = "jev-latest"
 HOST = "api.typesafe.ai"
-
-LABELS = {
-    **SUMMARIES,
-    "verification": "验收遗漏或缺少支持结论的证据",
-    "scope": "需要重新对齐工作范围",
-    "tool": "工具选择或使用需要纠正",
-    "repeat_failure": "同一调用多次失败",
-    "failure_cluster": "同类工具不同调用失败",
-    "repeat_read": "多次读取相同内容",
-    "same_observation": "观察结果重复",
-}
-EXAMPLES = {
-    "audit": "你只看了字段是否存在，没有检查受限用户能否看到它。",
-    "scope_demo": "我想改的是导出，不是订单列表。",
-    "tool_demo": "请复用已经打开的浏览器窗口。",
-    "neutral": "谢谢，今天先到这里。",
-}
-OPTIONS = {
-    "verification": "验收核对缺失、与预期不符或缺乏证据，适合改进验收技能。",
-    "scope": "理解范围或交付目标偏差，适合改进任务约束。",
-    "tool": "工具选择、重试、调用诊断或重复读取问题。",
-    "other": "以上都不符合或证据不足。",
-}
 
 
 def token():
@@ -56,34 +29,26 @@ def token():
     return key
 
 
-def categories(index):
-    if index["version"] != FORMAT:
-        raise ValueError("Unsupported history index")
-    result = set()
-    for case in report(index)["cases"]:
-        label = case["topic"] if case["kind"] == "correction" else case["kind"]
-        if label not in LABELS:
-            raise ValueError("Unknown topic")
-        result.add(label)
-    return sorted(result)
+OPTIONS = {
+    "correction": "用户指明先前做错或漏掉的事项，可从记录找到依据",
+    "confirmed": "用户明确认可结果且存在可核对的证据",
+    "extension": "追加范围或提出独立任务，不能归因为前次失败",
+    "uncertain": "证据不足或归因不清",
+}
 
 
-def payload(label):
-    # Never interpolate values, IDs or user text from disk.
-    sentence = {**LABELS, **EXAMPLES}[label]
-    return {
-        "model": MODEL,
-        "state": sentence,
-        "questions": {
-            "route": {
-                "type": "choice",
-                "instructions": "这项需求应该路由到哪类工作？核对显示或行为是否符合标准属于验收。"
-                if label in SUMMARIES
-                else "这条线索最直接涉及哪一种工作改进？信息不足时选 other。",
-                "criteria": OPTIONS,
-            }
+def payload(summary):
+    return dict(
+        model=MODEL,
+        state=summary,
+        questions={
+            "route": dict(
+                type="choice",
+                instructions="判断这组匿名任务、动作和后续反馈的关系。未明确确认不能算成功。",
+                criteria=OPTIONS,
+            )
         },
-    }
+    )
 
 
 def parse(data):
@@ -108,13 +73,13 @@ def parse(data):
     )
 
 
-def predict(label, key):
+def predict(summary, key):
     conn = http.client.HTTPSConnection(HOST, timeout=30)
     try:
         conn.request(
             "POST",
             "/v1/systemone",
-            json.dumps(payload(label), ensure_ascii=False).encode(),
+            json.dumps(payload(summary), ensure_ascii=False).encode(),
             {"Authorization": "Bearer " + key, "Content-Type": "application/json"},
         )
         response = conn.getresponse()
@@ -127,49 +92,3 @@ def predict(label, key):
         ) from None
     finally:
         conn.close()
-
-
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=["preview", "demo", "classify"])
-    parser.add_argument("--history", type=Path)
-    args = parser.parse_args()
-    if (
-        args.mode == "classify"
-        and not args.history
-        or args.mode == "demo"
-        and args.history
-    ):
-        parser.error("Use --history with classify, omit it for demo")
-    labels = (
-        categories(json.loads((args.history / "history.json").read_text()))
-        if args.history
-        else list(EXAMPLES)
-    )
-    if args.mode == "preview":
-        print(json.dumps([payload(k) for k in labels], ensure_ascii=False, indent=2))
-        return
-    dest = None
-    if args.history:
-        dest = args.history.resolve() / "jev.json"
-        if (
-            any((p / ".git").exists() for p in dest.parents)
-            or dest.exists()
-            or dest.is_symlink()
-        ):
-            parser.error(
-                "Use a private history directory outside git without an existing jev.json"
-            )
-    key = token()
-    result = {k: predict(k, key) for k in labels}
-    body = json.dumps(result, ensure_ascii=False, indent=2)
-    if dest:
-        with os.fdopen(
-            os.open(dest, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w"
-        ) as stream:
-            stream.write(body)
-    print(body)
-
-
-if __name__ == "__main__":
-    main()

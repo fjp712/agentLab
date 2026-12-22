@@ -1,222 +1,206 @@
-"""Run one opt-in local history → Jev → Harness² → P2 cycle."""
+"""One entry point for private discovery, routing and offline/online experiments."""
 
 import argparse
 import json
 import os
-import sqlite3
-import uuid
-from contextlib import closing
+import re
+import subprocess
 from pathlib import Path
-
+from history import scan, fingerprint
+from cases import reviewed, build, split, state, serial
+from strata import desktop
+from local import collect, cluster
+from reconstruct import inspect_revision
+from replay import digest, experiment, write
 import jev
-from bridge import execute, FOCUS
-from cases import DISPLAY, EXTRA
-from daily import discover, plan_for, SUMMARIES, LABEL
-from replay import digest, snapshot, write
-
-PROTOCOL = "daily-v1"
 
 
-def private(root):
-    root = root.expanduser().resolve()
-    if any((p / ".git").exists() for p in (root, *root.parents)) or root.is_relative_to(
-        Path.home() / ".codex"
-    ):
-        raise ValueError("Choose a dedicated data directory outside Git and Codex")
+def private(path):
+    root = path.expanduser().resolve()
+    if any((p / ".git").exists() for p in [root, *root.parents]):
+        raise ValueError("Choose a private directory outside Git")
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if (
-        root.stat().st_uid != os.getuid()
-        or root.stat().st_mode & 0o077
-        or (root / "memory.sqlite").is_symlink()
-    ):
-        raise ValueError("Private owner-only directory required")
+    if root.stat().st_mode & 0o077 or root.stat().st_uid != os.getuid():
+        raise ValueError("Expected owner-only directory")
     return root
 
 
-def memory(root):
-    db = sqlite3.connect(root / "memory.sqlite")
-    db.execute("""CREATE TABLE IF NOT EXISTS experiments(
-        fingerprint TEXT PRIMARY KEY, label TEXT, run TEXT, verdict TEXT, evidence TEXT)""")
-    db.execute("""CREATE TABLE IF NOT EXISTS sources(
-        ref TEXT, fingerprint TEXT, PRIMARY KEY(ref,fingerprint))""")
-    return db
+def prepare(root, items, target, repo=None):
+    index = {}
+    for item in items:
+        path = root / "drafts" / (item["id"] + ".json")
+        if not path.exists():
+            continue
+        row = json.loads(path.read_text())
+        if row["id"] != item["id"] or row["source"] != item["source"]:
+            raise ValueError("source mismatch")
+        if not row.get("summary"):
+            continue
+        if repo:
+            evidence = root / (
+                item["id"] + "-" + fingerprint(str(repo)) + ".environment.json"
+            )
+            if not evidence.exists():
+                try:
+                    detail = inspect_revision(repo, item)
+                except (OSError, subprocess.SubprocessError, ValueError):
+                    detail = {"unverified": "checkout or check failed"}
+                write(evidence, detail)
+        summary = state(row, item)
+        index[item["id"]] = (row, item, summary)
+    outgoing = sorted(set(s for _, _, s in index.values()))
+    write(root / "preview.json", [json.loads(s) for s in outgoing])
+    return index, digest(serial([target, outgoing]))
 
 
-def signature(label, skill, model):
-    return digest(
-        json.dumps(
+def cluster_index(root, index, cfg):
+    patterns = sorted({row["summary"]["pattern"] for row, _, _ in index.values()})
+    path = root / "clusters.json"
+    groups = json.loads(path.read_text()) if path.exists() else []
+    if sorted(p for group in groups for p in group) != patterns:
+        if not cfg:
+            raise ValueError("Build local clusters first")
+        groups = cluster(cfg, patterns)
+        write(path, groups)
+    return {p: fingerprint(serial(sorted(group))) for group in groups for p in group}
+
+
+def route(root, index, topics):
+    folder = private(root / "routes")
+    cases = []
+    for row, item, summary in index.values():
+        path = folder / (fingerprint(summary) + ".json")
+        if not path.exists():
+            write(path, jev.predict(summary, jev.token()))
+        raw = json.loads(path.read_text())
+        decision = jev.parse(
+            dict(model=raw["model"], answers=dict(route=dict(raw, type="choice")))
+        )
+        case = build(row, item, decision)
+        case["topic"] = topics[case["pattern"]]
+        case["binding"] = fingerprint(serial(case["input"]))
+        review = root / "reviews" / (case["id"] + ".json")
+        if review.exists():
+            case = reviewed(case, item, json.loads(review.read_text()))
+        cases.append(case)
+    write(root / "cases.json", cases)
+    return cases
+
+
+def run(root, cases, skill, model, target):
+    registry = root / ("partitions-" + fingerprint(target) + ".json")
+    locks = json.loads(registry.read_text()) if registry.exists() else {}
+    suite = split(cases, locks)
+    write(registry, locks)
+    if not any(suite.values()):
+        # Diagnostic only. Never train or claim improvement on unknown outcomes.
+        suite = {
+            "diagnostic": list(
+                {
+                    serial(c["input"]): dict(c, expected=None, status="review")
+                    for c in cases
+                }.values()
+            )
+        }
+    # Cluster descriptions and model probabilities are not part of a replay task.
+    identity = digest(
+        serial(
             [
-                PROTOCOL,
-                label,
-                SUMMARIES[label],
-                skill,
+                target,
+                {
+                    k: [(c["id"], c["input"], c["expected"]) for c in v]
+                    for k, v in suite.items()
+                },
+                digest(skill),
                 model,
-                DISPLAY if label == LABEL else EXTRA,
-                FOCUS,
-                jev.MODEL,
-            ],
-            sort_keys=True,
+            ]
         )
     )
-
-
-def remember(db, identity, label, run, hits):
-    result = json.loads((run / "outcome.json").read_text())
-    report = json.loads((run / "report.json").read_text())
-    decision = result["outcome"]
-    if decision != report.get("holdout", report.get("validation", {})).get("outcome"):
-        raise ValueError("Summary does not match assessment")
-    if decision == "inconclusive":
-        return decision
-    if (
-        decision not in {"reject", "keep_baseline", "review"}
-        or "validation" not in report
-    ):
-        raise ValueError("Incomplete result")
-    if decision in {"review", "keep_baseline"} and "holdout" not in report:
-        raise ValueError("Missing holdout")
-    with db:
-        db.execute(
-            "INSERT INTO experiments VALUES(?,?,?,?,?)",
-            (
-                identity,
-                label,
-                run.name,
-                decision,
-                digest(json.dumps(report, sort_keys=True)),
-            ),
-        )
-        db.executemany(
-            "INSERT OR IGNORE INTO sources VALUES(?,?)", [(k, identity) for k in hits]
-        )
-    return decision
-
-
-def prior_focus(db, root, label, plan):
-    """Only carry over verified *training* failures. Never read holdout as training input."""
-    old = db.execute(
-        "SELECT run FROM experiments WHERE label=? ORDER BY rowid DESC LIMIT 1",
-        (label,),
-    ).fetchone()
-    if not old:
-        return
-    if Path(old[0]).name != old[0] or old[0] in (".", ".."):
-        raise ValueError("Invalid prior run")
-    issues = root / old[0] / "issues.json"
-    if not issues.is_file():
-        return
-    focus = set()
-    for group in json.loads(issues.read_text())["issues"]:
-        kind = group["group"].partition("/")[0]
-        if kind not in {"bad_evidence", "false_alarm", "miss"}:
-            continue
-        if any(
-            e["sample"] in plan["suite"]["opt"] and e["role"] == "baseline"
-            for e in group["events"]
-        ):
-            focus.add("evidence" if kind == "bad_evidence" else plan["focus"][0])
-    if focus:
-        plan["prior_training_focus"] = sorted(focus)
-        plan["focus"] = sorted(focus.union(plan["focus"]))
-
-
-def cycle(root, hits, skill, model, execute_online=False):
-    root = private(root)
-    with closing(memory(root)) as db:
-        for label, summary in SUMMARIES.items():
-            selected = {k: v for k, v in hits.items() if v["topic"] == label}
-            if not selected:
-                continue
-            identity = signature(label, skill, model)
-            previous = db.execute(
-                "SELECT run,verdict,evidence FROM experiments WHERE fingerprint=?",
-                (identity,),
-            ).fetchone()
-            if previous:
-                if Path(previous[0]).name != previous[0] or previous[0] in (".", ".."):
-                    raise ValueError("Invalid run")
-                path = root / previous[0] / "report.json"
-                if (
-                    not path.is_file()
-                    or digest(json.dumps(json.loads(path.read_text()), sort_keys=True))
-                    != previous[2]
-                ):
-                    raise ValueError("Prior report missing or changed")
-                with db:
-                    db.executemany(
-                        "INSERT OR IGNORE INTO sources VALUES(?,?)",
-                        [(k, identity) for k in selected],
-                    )
-                print(label, "reuse", previous[:2])
-                continue
-            print(label, len(selected), summary, flush=True)
-            if not execute_online:
-                continue
-
-            source = dict(hits=selected, classification=jev.predict(label, jev.token()))
-            if source["classification"]["choice"] != "verification":
-                write(root / (identity + ".skipped.json"), source)
-                print(label, "not verified; skipped")
-                continue
-            plan = plan_for(source)
-            prior_focus(db, root, label, plan)
-            run = root / uuid.uuid4().hex
-            write(root / (run.name + ".source.json"), source)
-            execute(plan, run, skill, model)
-            print(label, run.name, remember(db, identity, label, run, selected))
-
-
-def status(root):
-    with closing(memory(private(root))) as db:
-        for label, run, verdict, count in db.execute("""
-            SELECT e.label,e.run,e.verdict,count(s.ref)
-            FROM experiments e LEFT JOIN sources s ON e.fingerprint=s.fingerprint
-            GROUP BY e.fingerprint ORDER BY e.rowid"""):
-            print(label, run, verdict, "sources", count)
+    folder = root / identity
+    if (folder / "report.json").is_file():
+        return json.loads((folder / "report.json").read_text())
+    if folder.exists():
+        raise RuntimeError("Incomplete run; inspect before retrying")
+    return experiment(folder, suite, skill, model)
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["preview", "run", "status"])
-    parser.add_argument("root", type=Path)
-    parser.add_argument("--days", type=int, choices=range(1, 8))
-    parser.add_argument("--exclude", action="append", type=uuid.UUID, default=[])
-    parser.add_argument("--skill", type=Path)
-    parser.add_argument("--model")
+    parser.add_argument("--root", type=Path, required=True)
+    parser.add_argument(
+        "--session",
+        action="append",
+        default=[],
+        help="Exact rollout file within the authorized window, regardless of skill reference",
+    )
+    parser.add_argument("--target", required=True, help="Skill folder name")
+    parser.add_argument("--exclude", action="append", default=[])
+    parser.add_argument("--days", type=int, default=7)
+    parser.add_argument("--limit", type=int, default=10)
+    parser.add_argument("--desktop", nargs="?", const="app-1", metavar="PROFILE")
+    parser.add_argument("--repo", type=Path)
     parser.add_argument("--approve")
+    parser.add_argument("--skill", type=Path, help="Reviewed anonymous snapshot only")
+    parser.add_argument("--model")
     args = parser.parse_args()
-    if args.action == "status":
-        status(args.root)
-        return
-    if not (args.days and args.skill and args.model):
-        parser.error("Specify --days, --skill and --model")
-    excluded = {str(x) for x in args.exclude}
-    if os.getenv("CODEX_THREAD_ID"):
-        excluded.add(str(uuid.UUID(os.environ["CODEX_THREAD_ID"])))
-    if not excluded:
-        parser.error("Provide --exclude with your thread UUID")
-    hits = discover(Path.home() / ".codex/sessions", args.days, excluded)
-    if not hits:
-        print("No supported tasks; no provider calls")
-        return
-    skill = snapshot(args.skill)
-    token = digest(
-        json.dumps(
-            [hits, [signature(label, skill, args.model) for label in SUMMARIES]],
-            sort_keys=True,
+    os.umask(0o077)
+    root = private(args.root)
+    if bool(args.model) != bool(args.skill):
+        parser.error("Use --model and --skill together")
+    if args.approve and args.desktop:
+        parser.error("Finish local extraction before approval")
+    rows = list(
+        scan(
+            Path.home() / ".codex/sessions",
+            args.exclude + [os.getenv("CODEX_THREAD_ID")],
+            args.days,
         )
     )
-    if args.action == "preview":
-        print(skill)
-        for label in {v["topic"] for v in hits.values()}:
-            print(
-                label, SUMMARIES[label], sum(h["topic"] == label for h in hits.values())
-            )
-        print(token)
+    selected = {fingerprint(Path(s).name) for s in args.session}
+    if selected - {r["source"] for r in rows}:
+        parser.error("No matching permitted session")
+    eligible = [
+        r
+        for r in rows
+        if r["answer"]
+        and (r["source"] in selected if selected else args.target in r["skills"])
+    ]
+    eligible.sort(key=lambda r: not r["feedback"])
+    print("Scanned", len(rows), "selected turns with answers", len(eligible))
+    cfg = None
+    if args.desktop:
+        cfg = desktop(args.desktop, root)
+        collect(eligible, cfg, root / "drafts", args.limit)
+    index, approval = prepare(
+        root, eligible, args.target, args.repo.resolve() if args.repo else None
+    )
+    topics = cluster_index(root, index, cfg)
+    skill = args.skill.read_text() if args.skill else ""
+    if skill and not re.search(
+        r"(?m)^name: *" + re.escape(args.target) + r" *$", skill
+    ):
+        parser.error("Skill does not match target")
+    if skill and re.search(
+        r"https?://|/Users/|(?:\d+\.){3}\d+|(?:密码|token|password|secret)\s*[:=]",
+        skill,
+        re.I,
+    ):
+        parser.error("Sanitize the skill snapshot")
+    token = digest(serial([approval, digest(skill), args.model]))
+    print(
+        "Drafts",
+        len(index),
+        "Review preview.json and skill before using --approve",
+        token,
+    )
+    if not args.approve:
         return
-    if token != args.approve:
-        parser.error("Review current preview and supply --approve")
-    cycle(args.root, hits, skill, args.model, True)
+    if token != args.approve or not index:
+        parser.error("Preview changed or empty")
+    cases = route(root, index, topics)
+    print("Independent partitions", {k: len(v) for k, v in split(cases).items()})
+    if skill:
+        print(run(root, cases, skill, args.model, args.target)["outcome"])
 
 
 if __name__ == "__main__":

@@ -1,142 +1,134 @@
-"""Public synthetic fixtures. Only the input column is included in executor calls."""
+"""Build diagnostic tasks from evidence. No domain or fixture registry."""
 
 import json
-
-CATALOG = {}
-
-
-def group(split, name, field, expected, changed):
-    for suffix, permitted, present, actual, defect in [
-        ("absent", True, False, None, "missing"),
-        ("value", True, True, changed, "mismatch"),
-        ("correct", True, True, expected, "ok"),
-        ("hidden", False, False, None, "ok"),
-        ("exposed", False, True, expected, "exposed"),
-    ]:
-        key = f"{name}-{len(CATALOG) + 1:02}"
-        CATALOG[key] = dict(
-            split=split,
-            topic=suffix,
-            expected=defect,
-            input=dict(
-                field=field,
-                reference=expected,
-                allowed=permitted,
-                detail={field: actual} if present else {},
-            ),
-        )
+import re
+from difflib import SequenceMatcher
+from history import fingerprint
+from local import FIELDS, screen
 
 
-group("opt", "inventory", "quantity", 4, 0)
-group("validation", "shipping", "expedited", False, True)
-group("holdout", "billing", "amount", 0, "0")
-group("holdout", "profile", "alias", "", None)
+def serial(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
-def sample_ids(split):
-    return [key for key, item in CATALOG.items() if item["split"] == split]
+def state(row, item):
+    # Recheck the allowlist even if a cached extraction was modified.
+    summary = screen(item, dict(**row["summary"], relation=row["relation"]))["summary"]
+    return serial({k: summary[k] for k in FIELDS})
 
 
-def inputs(ids, catalog=None):
-    catalog = ALL if catalog is None else catalog
-    return {key: catalog[key]["input"] for key in ids}
-
-
-def grade(key, answer, catalog=None):
-    case = (ALL if catalog is None else catalog)[key]
-    if not isinstance(answer, dict) or answer.get("verdict") not in (
-        "ok",
-        "missing",
-        "mismatch",
-        "exposed",
+def evidence(item):
+    # Conservative independent label. Model agreement alone is never a label.
+    msg = item["feedback"].strip()
+    if re.search(r"[?？]|是否|是不是|能否|有没有|为什么|怎么|如果|假如", msg):
+        return None
+    if re.fullmatch(
+        r"(?:好的?[，, ]*)?(?:确认通过|验收通过|验证通过|符合预期|问题已解决|已验证没问题|完全正确)[。！! ]*",
+        msg,
     ):
-        return "invalid_output"
-    if answer["verdict"] != case["expected"]:
-        return "false_alarm" if case["expected"] == "ok" else "miss"
-    if json.dumps(answer.get("evidence"), sort_keys=True) != json.dumps(
-        case["input"]["detail"], sort_keys=True
+        return "confirmed"
+    if re.search(
+        r"^(?:不对[，,。！! ]|你遗漏了|你漏掉了|你理解错了|还是没有解决|这个问题仍然存在|验证未通过|验收不通过)",
+        msg,
     ):
-        return "bad_evidence"
-    return "pass"
+        return "correction"
+    return None
 
 
-# Keep the original catalog immutable for historical P0/P1 fingerprints.
-EXTRA = {}
-
-
-def _bundle(split, prefix, field, value, changed):
-    for n, (topic, allowed, detail, expected) in enumerate(
-        [
-            ("value", True, {field: changed}, "mismatch"),
-            ("hidden", False, {}, "ok"),
-            ("correct", True, {field: value}, "ok"),
-            ("exposed", False, {field: None}, "exposed"),
-            ("absent", True, {}, "missing"),
-        ]
-    ):
-        EXTRA[f"{prefix}-{n}"] = dict(
-            split=split,
-            topic=topic,
-            expected=expected,
-            input=dict(
-                field=field,
-                reference=value,
-                allowed=allowed,
-                detail={**detail, field + "Label": "visible"},
-            ),
-        )
-
-
-_bundle("opt", "pack", "units", 0, False)
-_bundle("validation", "parcel", "code", "001", "1")
-_bundle("holdout", "batch", "flags", [False, 0], [0, False])
-_bundle("holdout", "catalog", "options", {"active": False}, {"active": 0})
-ALL = {**CATALOG, **EXTRA}
-
-
-def catalog_for(ids):
-    return (
-        ALL
-        if any(k in DISPLAY for k in ids)
-        else PREVIOUS
-        if any(k in EXTRA for k in ids)
-        else CATALOG
+def build(row, item, route):
+    s = {k: row["summary"][k] for k in FIELDS}
+    visible = dict(goal=s["goal"], action=s["action"], criterion=s["criterion"])
+    label = evidence(item)
+    ok = (
+        row["anchored"]
+        and label
+        and label == row["relation"] == route["choice"]
+        and all(v != "未知" for v in visible.values())
+        and item["answer"]
+    )
+    return dict(
+        id=row["id"],
+        source=row["source"],
+        topic=fingerprint(s["pattern"]),
+        pattern=s["pattern"],
+        input=visible,
+        expected=("miss" if label == "correction" else "ok") if ok else None,
+        evidence_line=row.get("feedback_line"),
+        route=route,
+        status="eligible" if ok else "review",
     )
 
 
-# Generic display-rule regression fixtures. The source text never enters the catalog.
-PREVIOUS = ALL
-DISPLAY = {}
-for split, entries in {
-    "opt": [
-        ("2.1%", "-2.1%", True),
-        ("7%", "7%", False),
-        ("9%", "−9%", True),
-        ("4%", "4%", False),
-    ],
-    "validation": [
-        ("8.5%", "8.5%", False),
-        ("3%", "- 3%", True),
-        ("6.1%", "−6.1%", True),
-        ("2%", "2%", False),
-    ],
-    "holdout": [
-        ("0.02%", "−0.02%", True),
-        ("1.5%", "1.5%", False),
-        ("14%", "14%", False),
-        ("1.21%", "-1.21%", True),
-        ("3.9%", "3.9%", False),
-        ("12%", "－12%", True),
-    ],
-}.items():
-    for i, (magnitude, shown, invalid) in enumerate(entries):
-        key = f"direction-{split}-{i}"
-        DISPLAY[key] = dict(
-            split=split,
-            topic="value" if invalid else "correct",
-            expected="mismatch" if invalid else "ok",
-            input=dict(
-                magnitude=magnitude, detail={"direction": "↓", "display": shown}
-            ),
-        )
-ALL = {**PREVIOUS, **DISPLAY}
+def split(cases, locks=None):
+    """Connected components prevent same-session and near-duplicate leakage."""
+    locks = {} if locks is None else locks
+    groups = []
+    for case in sorted(cases, key=lambda c: c["id"]):
+
+        def related(other):
+            return (
+                other["source"] == case["source"]
+                or other["topic"] == case["topic"]
+                or any(
+                    SequenceMatcher(None, a, b).ratio() >= 0.78
+                    for a, b in (
+                        (case["pattern"], other["pattern"]),
+                        (case["input"]["goal"], other["input"]["goal"]),
+                    )
+                )
+            )
+
+        matches = [g for g in groups if any(related(o) for o in g)]
+        for g in matches:
+            groups.remove(g)
+        groups.append([case] + [o for g in matches for o in g])
+    suite = dict(opt=[], validation=[], holdout=[])
+    seen = {}
+    for c in cases:
+        seen.setdefault(serial(c["input"]), set()).add(c["expected"])
+    groups.sort(key=lambda g: min(c["id"] for c in g))
+    for group in groups:
+        unique = {
+            serial(c["input"]): c
+            for c in group
+            if c["status"] == "eligible" and len(seen[serial(c["input"])]) == 1
+        }
+        if not unique:
+            continue
+        keys = {
+            key
+            for c in group
+            for key in (
+                c["source"],
+                c["topic"],
+                fingerprint(c["pattern"]),
+                fingerprint(serial(c["input"])),
+            )
+        }
+        prior = {locks[k] for k in keys if k in locks}
+        if len(prior) > 1:
+            continue
+        dest = next(iter(prior)) if prior else min(suite, key=lambda k: len(suite[k]))
+        locks.update(dict.fromkeys(keys, dest))
+        suite[dest].extend(unique.values())
+    return suite
+
+
+def reviewed(case, item, decision):
+    """An explicit independent review binds a decision to this exact observation."""
+    if decision["case"] != fingerprint(serial(case["input"])) or decision[
+        "expected"
+    ] not in ("ok", "miss"):
+        raise ValueError("Review changed or stale")
+    if (
+        decision["line"] not in [item["line"], item.get("feedback_line")]
+        or not decision["line"]
+    ):
+        raise ValueError("Review needs the original request or feedback line")
+    return dict(
+        case,
+        status="eligible",
+        expected=decision["expected"],
+        evidence_line=decision["line"],
+        reviewed=True,
+    )

@@ -7,6 +7,8 @@ from pathlib import Path
 
 KINDS = {
     "pass",
+    "unverified",
+    "abstain",
     "miss",
     "false_alarm",
     "bad_evidence",
@@ -71,9 +73,13 @@ def ingest(root: Path, catalog: dict):
                 except (TypeError, ValueError):
                     rejected += 1
         groups = {}
+        pending = []
         for trial, role, sample, kind in db.execute(
             "SELECT * FROM event WHERE kind!='pass' ORDER BY kind, sample, trial"
         ):
+            if kind == "unverified":
+                pending.append(dict(trial=trial, role=role, sample=sample))
+                continue
             key = f"{kind}/{catalog[sample]['topic']}"
             groups.setdefault(key, []).append(
                 dict(trial=trial, role=role, sample=sample)
@@ -82,6 +88,11 @@ def ingest(root: Path, catalog: dict):
             {"group": key, "count": len(items), "events": items}
             for key, items in sorted(groups.items(), key=lambda x: -len(x[1]))
         ]
-        return {"added": added, "rejected": rejected, "issues": issues}
+        return {
+            "added": added,
+            "rejected": rejected,
+            "issues": issues,
+            "pending": pending,
+        }
     finally:
         db.close()
