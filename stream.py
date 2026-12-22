@@ -2,7 +2,7 @@
 
 from pathlib import Path
 from harness2.core import tree
-from harness2.core.schedule import run_domain
+from memory import remember, seeded_stream
 from harness2.core.proposer import Proposer, Reply
 from harness2.core.spec import BenchSpec, BenchPrompts, ChannelSpec
 from harness2.demo import DemoAdapter
@@ -14,6 +14,9 @@ ACCESS = """The archive MCP exposes the full historical conversation tree. Read 
 
 
 class Conversations(DemoAdapter):
+    access = ACCESS
+    work = "Follow the assigned Skill for the historical work in the conversation. Produce the most useful evidence-grounded deliverable possible offline."
+
     def __init__(self, root, target, skill, model, tasks):
         self.root, self.target, self.model = root, target, model
         self.ids = list(tasks)
@@ -24,9 +27,7 @@ class Conversations(DemoAdapter):
             name="sessions",
             runs_root=root / "runs",
             install_mode="codex_root",
-            prompts=BenchPrompts(
-                work="Follow the assigned Skill for the historical work in the conversation. Produce the most useful evidence-grounded deliverable possible offline."
-            ),
+            prompts=BenchPrompts(work=self.work),
             channels={"proposer": channel, "selector": channel},
         )
         self.base = {
@@ -39,7 +40,9 @@ class Conversations(DemoAdapter):
         for key, task in tasks.items():
             folder = self.task_files(key)
             folder.mkdir(parents=True, exist_ok=True)
-            (folder / "index.md").write_text(index(task, target))
+            (folder / "index.md").write_text(
+                task["index"] if "index" in task else index(task, target)
+            )
             (folder / "id.txt").write_text(key)
             (folder / "events.jsonl").write_text(task["content"])
 
@@ -65,7 +68,7 @@ class Conversations(DemoAdapter):
         trace.unlink(missing_ok=True)
         print(key, label, flush=True)
         data, meta = invoke(
-            ACCESS + "\n" + prompt,
+            self.access + "\n" + prompt,
             self.model,
             archive=self.task_files(key) / "events.jsonl",
             trace=trace,
@@ -161,7 +164,7 @@ def run(root, target, skill, model, tasks, iteration):
         raise ValueError("No matching conversations")
     trial = digest(
         serial(
-            ["native-stream-v1", target, digest(skill), model, list(tasks), iteration]
+            ["native-stream-v2", target, digest(skill), model, list(tasks), iteration]
         )
     )
     folder = root / trial
@@ -176,19 +179,11 @@ def run(root, target, skill, model, tasks, iteration):
         flush=True,
     )
     adapter = Conversations(folder, target, skill, model, tasks)
-    report = run_domain(
-        target,
-        adapter.tasks(),
-        1,
-        adapter=adapter,
-        prop=Editor(adapter),
-        runs_root=adapter.spec.runs_root,
-        library_root=folder / "library",
-        modes=("seq",),
-    )
+    report = seeded_stream(root, folder, adapter, Editor(adapter))
     report["base"] = digest(skill)
     report["simulation"] = True
     (folder / "report.json").write_text(serial(report))
     if report["failed"]:
         raise RuntimeError("Incomplete stream. Inspect private report and resume.")
+    remember(root, target, folder, adapter.tasks())
     return folder

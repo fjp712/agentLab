@@ -41,6 +41,7 @@ def resolve_skill(value):
 
 def main():
     from stream import run
+    from integrate import integrate
 
     parser = argparse.ArgumentParser(
         description="Run a seven-day offline Harness² task stream without changing installed Skills."
@@ -56,16 +57,26 @@ def main():
     parser.add_argument("--exclude", action="append", default=[])
     mode = parser.add_mutually_exclusive_group()
     parser.add_argument(
+        "--stream-only", action="store_true", help="Skip the final integration task"
+    )
+    parser.add_argument(
         "--preview",
         action="store_true",
         help="Compatibility option. Stream runs never install.",
     )
     mode.add_argument("--baseline-backup", metavar="TRIAL")
+    mode.add_argument(
+        "--integrate",
+        metavar="STREAM",
+        help="Synthesize one candidate from saved tasks without replay",
+    )
     mode.add_argument("--rollback", metavar="TRIAL")
     args = parser.parse_args()
     os.umask(0o077)
     root = private(args.root)
     path = resolve_skill(args.skill)
+    if args.stream_only and (args.integrate or args.rollback):
+        parser.error("--stream-only requires a conversation stream")
     if args.rollback and args.preview:
         parser.error("Cannot roll back in preview")
     if args.rollback:
@@ -74,6 +85,9 @@ def main():
         from rollback import rollback
 
         print(rollback(path, root / args.rollback))
+        return
+    if args.integrate:
+        print(integrate(root, path.parent.name, args.integrate, args.model, args.round))
         return
     exclusions = root / "excluded-threads.txt"
     saved = exclusions.read_text().split() if exclusions.is_file() else []
@@ -92,7 +106,10 @@ def main():
         if report["path"] != str(path) or report["base"] != digest(skill):
             parser.error("Backup mismatch")
     tasks = dict(collect(Path.home() / ".codex/sessions", excluded, path.parent.name))
-    print(run(root, path.parent.name, skill, args.model, tasks, args.round))
+    folder = run(root, path.parent.name, skill, args.model, tasks, args.round)
+    print(folder)
+    if not args.stream_only:
+        print(integrate(root, path.parent.name, folder.name, args.model, args.round))
 
 
 if __name__ == "__main__":
