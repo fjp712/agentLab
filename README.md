@@ -4,6 +4,8 @@
 
 [项目路线图](docs/roadmap.md) · [当前进度与验证记录](docs/project-status.md)
 
+[P1 / P2 实验指南](docs/pilot.md) · 使用真实 Skill 的通用章节进行只读模型对照，或通过本地结构化事件复现旧规则的失败。首轮模型对照持平，保留原版。
+
 ## 快速体验
 
 使用 Python 3.12、Git 和 uv。
@@ -18,7 +20,17 @@ uv pip install -r requirements.txt
 
 默认使用固定候选，安装依赖后可离线运行。最后一条命令需要已登录的 Codex CLI，使用一次临时只读会话生成领域候选，会消耗模型额度。仅发送固定的合成任务提示。调用失败时停止，不切换到其他服务。
 
-## 怎样读结果
+## 体验本地问题追踪
+
+安装依赖后可离线运行。以下命令只读合成输入，将问题库和前后对照报告写入新目录。
+
+```sh
+ROOT=$(mktemp -d)
+.venv/bin/python feedback.py "$ROOT/rules"
+.venv/bin/python pilot.py issues "$ROOT/rules"
+```
+
+## 怎样读原型结果
 
 首行是实验目录。report.json 中 baseline 和 candidate 分别记录原始和候选规则逐例判断是否正确。candidate.md 是供人工审核的修改。临时目录可能被系统回收。
 
