@@ -38,11 +38,11 @@ def sample_ids(split):
 
 
 def inputs(ids):
-    return {key: CATALOG[key]["input"] for key in ids}
+    return {key: ALL[key]["input"] for key in ids}
 
 
 def grade(key, answer):
-    case = CATALOG[key]
+    case = ALL[key]
     if not isinstance(answer, dict) or answer.get("verdict") not in (
         "ok",
         "missing",
@@ -57,3 +57,41 @@ def grade(key, answer):
     ):
         return "bad_evidence"
     return "pass"
+
+
+# Keep the original catalog immutable for historical P0/P1 fingerprints.
+EXTRA = {}
+
+
+def _bundle(split, prefix, field, value, changed):
+    for n, (topic, allowed, detail, expected) in enumerate(
+        [
+            ("value", True, {field: changed}, "mismatch"),
+            ("hidden", False, {}, "ok"),
+            ("correct", True, {field: value}, "ok"),
+            ("exposed", False, {field: None}, "exposed"),
+            ("absent", True, {}, "missing"),
+        ]
+    ):
+        EXTRA[f"{prefix}-{n}"] = dict(
+            split=split,
+            topic=topic,
+            expected=expected,
+            input=dict(
+                field=field,
+                reference=value,
+                allowed=allowed,
+                detail={**detail, field + "Label": "visible"},
+            ),
+        )
+
+
+_bundle("opt", "pack", "units", 0, False)
+_bundle("validation", "parcel", "code", "001", "1")
+_bundle("holdout", "batch", "flags", [False, 0], [0, False])
+_bundle("holdout", "catalog", "options", {"active": False}, {"active": 0})
+ALL = {**CATALOG, **EXTRA}
+
+
+def catalog_for(ids):
+    return ALL if any(k in EXTRA for k in ids) else CATALOG

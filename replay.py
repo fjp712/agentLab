@@ -6,7 +6,7 @@ import re
 import secrets
 import uuid
 
-from cases import CATALOG, inputs, grade
+from cases import ALL, catalog_for, inputs, grade
 from events import ingest
 from runner import CallError, invoke
 
@@ -77,7 +77,7 @@ def write(path, data):
 
 
 def replay(root, trial, role, sample):
-    report = ingest(root, CATALOG)
+    report = ingest(root, ALL)
     event = dict(trial=trial, role=role, sample=sample)
     if not any(event in group["events"] for group in report["issues"]):
         raise ValueError("Unknown issue")
@@ -85,7 +85,9 @@ def replay(root, trial, role, sample):
     if not re.fullmatch("[a-f0-9]{64}", prior["skill"]) or sample not in prior["ids"]:
         raise ValueError("Invalid trial")
     skill = (root / "skills" / (prior["skill"] + ".md")).read_text()
-    if digest(skill) != prior["skill"] or prior["cases"] != digest(json.dumps(CATALOG)):
+    if digest(skill) != prior["skill"] or prior["cases"] != digest(
+        json.dumps(catalog_for(prior["ids"]))
+    ):
         raise ValueError("Fixture or skill changed")
     return run_batch(root, skill, prior["ids"], prior["model"], role, uuid.uuid4().hex)
 
@@ -96,7 +98,7 @@ def run_batch(root, skill, ids, model, role, trial):
     (root / "skills").mkdir(exist_ok=True)
     (root / "skills" / (digest(skill) + ".md")).write_text(skill)
     result = evaluate(skill, ids, model)
-    result.update(ids=ids, model=model, cases=digest(json.dumps(CATALOG)))
+    result.update(ids=ids, model=model, cases=digest(json.dumps(catalog_for(ids))))
     write(folder / (role + ".json"), result)
     record(root, trial, role, result)
     return result

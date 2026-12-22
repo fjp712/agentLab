@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 import uuid
 
-from cases import CATALOG, sample_ids
+from cases import ALL, CATALOG, sample_ids
 from events import ingest
 from optimize import optimize
 from replay import digest, replay, run_batch, snapshot, write
@@ -17,8 +17,8 @@ ROLES = ("baseline", "candidate")
 
 def metrics(rows):
     flat = [(k, v) for r in rows for k, v in r["status"].items()]
-    defects = [v for k, v in flat if CATALOG[k]["expected"] != "ok"]
-    normal = [v for k, v in flat if CATALOG[k]["expected"] == "ok"]
+    defects = [v for k, v in flat if ALL[k]["expected"] != "ok"]
+    normal = [v for k, v in flat if ALL[k]["expected"] == "ok"]
     return dict(
         correct=sum(v == "pass" for k, v in flat),
         total=len(flat),
@@ -59,18 +59,18 @@ def compare(pairs):
 
 
 def collect(root):
-    result = ingest(root, CATALOG)
+    result = ingest(root, ALL)
     write(root / "issues.json", result)
     return result
 
 
-def assess(root, model):
+def assess(root, model, suite=None):
     skills = {
         role: (root / name).read_text()
         for role, name in zip(ROLES, ("original.md", "candidate.md"))
     }
     lock = {k: digest(v) for k, v in skills.items()}
-    lock.update(model=model, catalog=digest(json.dumps(CATALOG)))
+    lock.update(model=model, catalog=digest(json.dumps(ALL if suite else CATALOG)))
     with (root / "lock.json").open("x") as stream:
         json.dump(lock, stream)
     (root / "skill.diff").write_text(
@@ -90,7 +90,13 @@ def assess(root, model):
                 trial = uuid.uuid4().hex
                 jobs = {
                     r: pool.submit(
-                        run_batch, root, skills[r], sample_ids(split), model, r, trial
+                        run_batch,
+                        root,
+                        skills[r],
+                        suite[split] if suite else sample_ids(split),
+                        model,
+                        r,
+                        trial,
                     )
                     for r in ROLES
                 }

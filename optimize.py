@@ -17,7 +17,9 @@ from runner import invoke
 
 
 class Verification(DemoAdapter):
-    def __init__(self, root, skill, model):
+    def __init__(self, root, skill, model, training=None, guidance=""):
+        self.training = training or sample_ids("opt")
+        self.guidance = guidance
         self.root, self.skill, self.model = root, skill, model
         self.substrate = CodexSubstrate()
         channel = ChannelSpec("opencode", "local/custom-editor")
@@ -39,7 +41,7 @@ class Verification(DemoAdapter):
         )
         source = self.task_files("fields")
         source.mkdir(parents=True)
-        (source / "cases.json").write_text(json.dumps(inputs(sample_ids("opt"))))
+        (source / "cases.json").write_text(json.dumps(inputs(self.training)))
 
     def tasks(self, split="all"):
         return ["fields"]
@@ -65,7 +67,7 @@ class Verification(DemoAdapter):
             "c1": "candidate",
         }[folder.name]
         result = run_batch(
-            self.root, skill, sample_ids("opt"), self.model, role, uuid.uuid4().hex
+            self.root, skill, self.training, self.model, role, uuid.uuid4().hex
         )
         statuses = result["status"]
         print(role, statuses, flush=True)
@@ -111,7 +113,8 @@ class NaturalEditor(Proposer):
                             prompt
                             + path.read_text()
                             + trace
-                            + json.dumps(inputs(sample_ids("opt"))),
+                            + self.adapter.guidance
+                            + json.dumps(inputs(self.adapter.training)),
                             self.adapter.model,
                         )
                         (self.adapter.root / "editor.json").write_text(json.dumps(meta))
@@ -137,8 +140,8 @@ class NaturalEditor(Proposer):
         return reply
 
 
-def optimize(root, skill, model):
-    adapter = Verification(root, skill, model)
+def optimize(root, skill, model, training=None, guidance=""):
+    adapter = Verification(root, skill, model, training, guidance)
     result = run_domain(
         "verification",
         adapter.tasks(),
