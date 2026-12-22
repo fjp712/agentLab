@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
-from cases import build, split, state, evidence
+from cases import build, split, state, contract
 from history import turns, scan
 from local import screen
 from replay import evaluate, compare, experiment
@@ -18,9 +18,12 @@ def sample(n):
         input=dict(
             goal=["按期供水", "清点货品", "制定预算"][n],
             action="已记录",
-            criterion="符合要求",
+            business_criterion="符合要求",
+            role={"target": "audit"},
         ),
         pattern=["时效", "数量", "费用"][n],
+        rules={"0": "核查证据"},
+        review_rule="0",
         expected="miss",
         topic="test" + str(n),
         status="eligible",
@@ -43,7 +46,7 @@ class Cycle(unittest.TestCase):
         first, second = turns(stream, "abc", "today")
         self.assertEqual(first["skills"], ["new-skill"])
         self.assertEqual(first["feedback"], second["request"])
-        self.assertEqual(evidence(first), "correction")
+        self.assertEqual(first["feedback_line"], 4)
         with self.assertRaises(ValueError):
             list(scan(Path("."), []))
 
@@ -60,16 +63,17 @@ class Cycle(unittest.TestCase):
         )
         row = dict(screen(item, ans), source="s", id="a")
         self.assertNotIn("少了一箱", state(row, item))
-        self.assertEqual(
-            build(row, item, dict(choice="correction"))["expected"], "miss"
+        role = contract(
+            "audit", "---\nname: audit\ndescription: 核查证据\n---\n核实结果"
         )
-        for label in ("confirmed", "extension", "uncertain"):
-            self.assertIsNone(build(row, item, dict(choice=label))["expected"])
+        for label in ("correction", "confirmed", "extension", "uncertain"):
+            self.assertIsNone(
+                build(row, dict(item, line=1), dict(choice=label), role)["expected"]
+            )
         self.assertFalse(screen(item, dict(ans, quote="虚假"))["anchored"])
         for text in ("secret", "/home/demo", "送一批货"):
             with self.assertRaises(ValueError):
                 screen(item, dict(ans, goal=text))
-        self.assertIsNone(evidence(dict(feedback="不对，是否另有新要求？")))
 
     def test_partition(self):
         rows = [sample(i) for i in range(3)]
@@ -86,7 +90,16 @@ class Cycle(unittest.TestCase):
             self.assertNotIn("时效", prompt)
             return dict(
                 marker=prompt.splitlines()[-1],
-                results={"0": dict(verdict="miss", evidence="已记录")},
+                results={
+                    "0": dict(
+                        verdict="miss",
+                        evidence="已记录",
+                        business="unknown",
+                        rule="0",
+                        basis="没有执行核对",
+                        gap="",
+                    )
+                },
             ), {}
 
         self.assertEqual(

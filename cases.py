@@ -17,34 +17,36 @@ def state(row, item):
     return serial({k: summary[k] for k in FIELDS})
 
 
-def evidence(item):
-    # Conservative independent label. Model agreement alone is never a label.
-    msg = item["feedback"].strip()
-    if re.search(r"[?？]|是否|是不是|能否|有没有|为什么|怎么|如果|假如", msg):
-        return None
-    if re.fullmatch(
-        r"(?:好的?[，, ]*)?(?:确认通过|验收通过|验证通过|符合预期|问题已解决|已验证没问题|完全正确)[。！! ]*",
-        msg,
-    ):
-        return "confirmed"
-    if re.search(
-        r"^(?:不对[，,。！! ]|你遗漏了|你漏掉了|你理解错了|还是没有解决|这个问题仍然存在|验证未通过|验收不通过)",
-        msg,
-    ):
-        return "correction"
-    return None
+def contract(target, skill):
+    """Freeze the baseline's remit. A proposed edit cannot change its own rubric."""
+    header, sep, body = skill.removeprefix("---\n").partition("\n---\n")
+    name = re.search(r"(?m)^name: *([a-zA-Z0-9_-]+) *$", header)
+    description = re.search(r"(?m)^description: *(.+)$", header)
+    if not sep or not name or name[1] != target or not description or not body.strip():
+        raise ValueError(
+            "Provide a matching Skill with a description and responsibilities"
+        )
+    remit = description[1].strip()
+    rules = [remit] + [
+        line.strip()
+        for line in body.splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+    return dict(
+        target=target,
+        remit=remit,
+        version=fingerprint(skill),
+        rules={str(i): rule for i, rule in enumerate(rules)},
+    )
 
 
-def build(row, item, route):
+def build(row, item, route, role):
     s = {k: row["summary"][k] for k in FIELDS}
-    visible = dict(goal=s["goal"], action=s["action"], criterion=s["criterion"])
-    label = evidence(item)
-    ok = (
-        row["anchored"]
-        and label
-        and label == row["relation"] == route["choice"]
-        and all(v != "未知" for v in visible.values())
-        and item["answer"]
+    visible = dict(
+        goal=s["goal"],
+        action=s["action"],
+        business_criterion=s["criterion"],
+        role={k: role[k] for k in ("target", "remit", "version")},
     )
     return dict(
         id=row["id"],
@@ -52,10 +54,12 @@ def build(row, item, route):
         topic=fingerprint(s["pattern"]),
         pattern=s["pattern"],
         input=visible,
-        expected=("miss" if label == "correction" else "ok") if ok else None,
+        rules=role["rules"],
+        expected=None,
         evidence_line=row.get("feedback_line"),
+        request_line=item["line"],
         route=route,
-        status="eligible" if ok else "review",
+        status="review",
     )
 
 
@@ -125,8 +129,12 @@ def reviewed(case, item, decision):
         or not decision["line"]
     ):
         raise ValueError("Review needs the original request or feedback line")
+    rule = decision.get("rule")
+    if not isinstance(rule, str) or rule not in case["rules"]:
+        raise ValueError("Review must cite an applicable baseline responsibility")
     return dict(
         case,
+        review_rule=rule,
         status="eligible",
         expected=decision["expected"],
         evidence_line=decision["line"],

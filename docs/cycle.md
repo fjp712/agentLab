@@ -29,12 +29,20 @@ python cycle.py --root "$ROOT" --target "$TARGET" --exclude "$THREAD" \
 
 预览阶段不调用 Jev 或 Codex。省略两个阶段的 --skill 和 --model 可只做发现和分类。Jev 收到经检查的匿名摘要。Codex 判题只接收匿名目标、动作、条件及已审核的技能副本。生成候选时可使用优化集的标签及运行状态。真实历史、源码、身份信息和保留集答案不能进入候选生成。原始摘要中的判断条件是草案，仍可能误解需求。
 
-自动评分要求后续消息有明确的确认或否定语句、本地模型引用能定位到该消息、Jev 与本地判断一致。提问、追加要求和模糊反馈进入复核。没有可评分案例时只做诊断。若已有人工核查证据，可在 ROOT/reviews/案例编号.json 中写入 case、line、expected 三个字段。case 取 cases.json 的 binding，line 必须是 drafts 中该请求或反馈的行号，expected 取 ok 或 miss。只对有独立证据的结论补录。变更输入后旧复核失效。
+## 同一份记录如何切换角色
+
+指定相同的 --session 和 ROOT，更换 --target 与 --skill，重新预览并审核。会话摘要及 Jev 的反馈分类可复用。角色来自已审核副本中单行 name、description 和正文。每条非标题正文按行编号，适合一行一条职责。当前不解析复杂 YAML。这份职责清单在原版与候选评分时保持不变，避免候选通过降低标准得分。
+
+每道题有两个独立判断。business 表示摘要中的业务条件是否满足，取 met、unmet、unknown。verdict 表示历史动作是否履行指定职责，取 ok、miss、unknown。业务未达标时，准确报告问题可能符合检查者职责。若职责是交付修复，仅报告问题无法证明修复完成。摘要缺少证明或职责不适用时应给出 unknown 和证据缺口。判断仅限摘要能支持的行为。
+
+没有预先指定职责时，模型从清单选取最相关一项做诊断。findings 逐项记录 rule、business、verdict、basis 和 gap。引用编号必须存在，动作需与匿名摘要一致。原始用户反馈、Jev 分类、业务达标与否都不能直接作为 Skill 对错的标签。诊断记录保持未验证。
+
+若有独立核查证据，在 ROOT/reviews/技能版本指纹/案例编号.json 写入 case、rule、line、expected 四个字段。case 取 cases-版本指纹.json 内的 binding。rule 为 role-版本指纹.json 中的字符串编号。line 取来源请求或反馈的行号。expected 填历史动作就该项职责应判的 ok 或 miss。复评会指定这条职责，不展示答案。修改角色、版本或输入都会使原标签失效。没有明确证据时不补录。当前需要独立复核后才能进入有标签的对照实验。
 
 ## 结果在哪
 
 - strata.jsonl 记录桌面请求的时间、配置名、模型、端口、状态、词元数及耗时，不保存请求文本和认证信息。
-- drafts、clusters.json、routes、cases.json 保存本机来源索引、相近问题、Jev 分类和案例。每次运行使用独立的 ROOT 管理一个实验范围，复跑沿用同一 ROOT。
+- drafts、clusters.json、routes、cases-版本指纹.json 保存本机来源索引、相近问题、Jev 分类和案例。每次运行使用独立的 ROOT 管理一个实验范围，复跑沿用同一 ROOT。
 - partitions 文件固定历史分组。冲突分组不训练。不同阶段隔离，训练、验证和保留集缺一就不生成候选。完全相同的实验复用报告。
 - 实验子目录的 report.json 记录结论，events.jsonl 和 issues.json 分开列出问题与待复核记录。模型给出的 miss 只是一项判断，必须对照独立标签才知道模型是否判对。
 - 原版通过而候选失败时拒绝候选。验证与保留集均改善且无退化时仅提交人工评审。不会自动替换 Skill。

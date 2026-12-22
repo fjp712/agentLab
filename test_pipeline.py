@@ -27,7 +27,9 @@ class Pipeline(unittest.TestCase):
 
     def test_review(self):
         case = sample(0)
-        review = dict(case=fingerprint(serial(case["input"])), line=8, expected="ok")
+        review = dict(
+            case=fingerprint(serial(case["input"])), line=8, rule="0", expected="ok"
+        )
         self.assertTrue(reviewed(case, dict(line=8), review)["reviewed"])
         with self.assertRaises(ValueError):
             reviewed(sample(1), dict(line=8), review)
@@ -238,7 +240,18 @@ class Pipeline(unittest.TestCase):
             grade(sample(0), dict(verdict="miss", evidence="编造")), "bad_evidence"
         )
         self.assertEqual(
-            grade(sample(0), dict(verdict="unknown", evidence="已记录")), "abstain"
+            grade(
+                sample(0),
+                dict(
+                    verdict="unknown",
+                    evidence="已记录",
+                    business="unknown",
+                    rule="0",
+                    basis="缺记录",
+                    gap="检查结果",
+                ),
+            ),
+            "abstain",
         )
         self.assertEqual(
             compare({"a": "miss", "b": "pass"}, {"a": "pass", "b": "miss"}), "reject"

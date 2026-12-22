@@ -7,7 +7,7 @@ import re
 import subprocess
 from pathlib import Path
 from history import scan, fingerprint
-from cases import reviewed, build, split, state, serial
+from cases import contract, reviewed, build, split, state, serial
 from strata import desktop
 from local import collect, cluster
 from reconstruct import inspect_revision
@@ -65,7 +65,7 @@ def cluster_index(root, index, cfg):
     return {p: fingerprint(serial(sorted(group))) for group in groups for p in group}
 
 
-def route(root, index, topics):
+def route(root, index, topics, role):
     folder = private(root / "routes")
     cases = []
     for row, item, summary in index.values():
@@ -76,14 +76,20 @@ def route(root, index, topics):
         decision = jev.parse(
             dict(model=raw["model"], answers=dict(route=dict(raw, type="choice")))
         )
-        case = build(row, item, decision)
+        if role is None:
+            cases.append(dict(id=row["id"], route=decision))
+            continue
+        case = build(row, item, decision, role)
         case["topic"] = topics[case["pattern"]]
         case["binding"] = fingerprint(serial(case["input"]))
-        review = root / "reviews" / (case["id"] + ".json")
+        review = root / "reviews" / role["version"] / (case["id"] + ".json")
         if review.exists():
             case = reviewed(case, item, json.loads(review.read_text()))
         cases.append(case)
-    write(root / "cases.json", cases)
+    if role:
+        write(root / ("cases-" + role["version"] + ".json"), cases)
+    else:
+        write(root / "classifications.json", cases)
     return cases
 
 
@@ -108,7 +114,10 @@ def run(root, cases, skill, model, target):
             [
                 target,
                 {
-                    k: [(c["id"], c["input"], c["expected"]) for c in v]
+                    k: [
+                        (c["id"], c["input"], c["expected"], c.get("review_rule"))
+                        for c in v
+                    ]
                     for k, v in suite.items()
                 },
                 digest(skill),
@@ -186,7 +195,10 @@ def main():
         re.I,
     ):
         parser.error("Sanitize the skill snapshot")
-    token = digest(serial([approval, digest(skill), args.model]))
+    role = contract(args.target, skill) if skill else None
+    if role:
+        write(root / ("role-" + role["version"] + ".json"), role)
+    token = digest(serial(["role-v1", approval, digest(skill), args.model]))
     print(
         "Drafts",
         len(index),
@@ -197,7 +209,9 @@ def main():
         return
     if token != args.approve or not index:
         parser.error("Preview changed or empty")
-    cases = route(root, index, topics)
+    cases = route(root, index, topics, role)
+    if not role:
+        return
     print("Independent partitions", {k: len(v) for k, v in split(cases).items()})
     if skill:
         print(run(root, cases, skill, args.model, args.target)["outcome"])
