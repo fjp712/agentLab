@@ -35,7 +35,9 @@ class Cycle(unittest.TestCase):
         lines = [
             dict(type="message", role="user", content="调整排班"),
             dict(type="custom_tool_call", input="cat /skills/new-skill/SKILL.md"),
-            dict(type="message", role="assistant", content="完成"),
+            dict(
+                type="message", role="assistant", phase="final_answer", content="完成"
+            ),
             dict(type="message", role="user", content="不对，漏了周末"),
         ]
         stream = io.StringIO(
@@ -45,8 +47,9 @@ class Cycle(unittest.TestCase):
         )
         first, second = turns(stream, "abc", "today")
         self.assertEqual(first["skills"], ["new-skill"])
-        self.assertEqual(first["feedback"], second["request"])
-        self.assertEqual(first["feedback_line"], 4)
+        self.assertFalse(first["feedback"])
+        self.assertEqual(first["next_message"], second["request"])
+        self.assertEqual(first["next_line"], 4)
         with self.assertRaises(ValueError):
             list(scan(Path("."), []))
 
@@ -131,25 +134,52 @@ class Cycle(unittest.TestCase):
                 status = "miss"
             else:
                 status = "pass"
-            return dict(status={c["id"]: status for c in cases})
+            return dict(
+                status={c["id"]: status for c in cases},
+                details={
+                    c["id"]: dict(
+                        generation=dict(
+                            seconds=1, usage=dict(input_tokens=2, output_tokens=1)
+                        )
+                    )
+                    for c in cases
+                },
+            )
 
         def propose(prompt, model):
             self.assertNotIn("清点货品", prompt)
             self.assertNotIn("制定预算", prompt)
             return dict(
-                general="执行结果应逐项记录核验依据",
-                domain="逐项核对操作是否在约定时限完成",
+                general=[
+                    dict(
+                        op="replace",
+                        match="Check task.",
+                        text="经验补充 Check each result.",
+                    )
+                ],
+                domain=[
+                    dict(op="after", match="Check task.", text="经验补充 逐项核对结果")
+                ],
             ), {}
 
         with (
             tempfile.TemporaryDirectory() as tmp,
-            patch("replay.evaluate", score),
+            patch("blind.batch", score),
             patch("optimize.invoke", propose),
         ):
             folder = Path(tmp) / "run"
             report = experiment(
                 folder,
-                split([sample(i) for i in range(3)]),
+                split(
+                    [
+                        dict(
+                            sample(i),
+                            prefix={"goal": sample(i)["input"]["goal"]},
+                            expected={"facts": "checked"},
+                        )
+                        for i in range(3)
+                    ]
+                ),
                 "---\nname: arbitrary\ndescription: Check evidence.\n---\nCheck task.\n",
                 "mock",
             )

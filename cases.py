@@ -63,9 +63,21 @@ def build(row, item, route, role):
     )
 
 
+def related_to_previous(case, other):
+    return any(
+        SequenceMatcher(None, a, b).ratio() >= 0.78
+        for a, b in (
+            (case["pattern"], other["pattern"]),
+            (case["input"]["goal"], other["goal"]),
+        )
+    )
+
+
 def split(cases, locks=None):
     """Connected components prevent same-session and near-duplicate leakage."""
     locks = {} if locks is None else locks
+    # Match anonymous near-duplicates even if their original session has aged out.
+    prior_examples = locks.get("_examples", {})
     groups = []
     for case in sorted(cases, key=lambda c: c["id"]):
 
@@ -73,12 +85,8 @@ def split(cases, locks=None):
             return (
                 other["source"] == case["source"]
                 or other["topic"] == case["topic"]
-                or any(
-                    SequenceMatcher(None, a, b).ratio() >= 0.78
-                    for a, b in (
-                        (case["pattern"], other["pattern"]),
-                        (case["input"]["goal"], other["input"]["goal"]),
-                    )
+                or related_to_previous(
+                    case, dict(goal=other["input"]["goal"], pattern=other["pattern"])
                 )
             )
 
@@ -89,13 +97,16 @@ def split(cases, locks=None):
     suite = dict(opt=[], validation=[], holdout=[])
     seen = {}
     for c in cases:
-        seen.setdefault(serial(c["input"]), set()).add(c["expected"])
+        seen.setdefault(serial(c.get("prefix", c["input"])), set()).add(
+            serial(c["expected"])
+        )
     groups.sort(key=lambda g: min(c["id"] for c in g))
     for group in groups:
         unique = {
-            serial(c["input"]): c
+            serial(c.get("prefix", c["input"])): c
             for c in group
-            if c["status"] == "eligible" and len(seen[serial(c["input"])]) == 1
+            if c["status"] == "eligible"
+            and len(seen[serial(c.get("prefix", c["input"]))]) == 1
         }
         if not unique:
             continue
@@ -106,14 +117,21 @@ def split(cases, locks=None):
                 c["source"],
                 c["topic"],
                 fingerprint(c["pattern"]),
-                fingerprint(serial(c["input"])),
+                fingerprint(serial(c.get("prefix", c["input"]))),
             )
         }
         prior = {locks[k] for k in keys if k in locks}
+        for sample in prior_examples.values():
+            if any(related_to_previous(c, sample) for c in group):
+                prior.add(sample["partition"])
         if len(prior) > 1:
             continue
         dest = next(iter(prior)) if prior else min(suite, key=lambda k: len(suite[k]))
         locks.update(dict.fromkeys(keys, dest))
+        for c in group:
+            locks.setdefault("_examples", {})[c["id"]] = dict(
+                partition=dest, goal=c["input"]["goal"], pattern=c["pattern"]
+            )
         suite[dest].extend(unique.values())
     return suite
 
@@ -139,4 +157,65 @@ def reviewed(case, item, decision):
         expected=decision["expected"],
         evidence_line=decision["line"],
         reviewed=True,
+    )
+
+
+def freeze(row, item, role):
+    """Keep the independently extracted prefix separate from all later observations."""
+    case = build(row, item, None, role)
+    case["prefix"] = {"goal": case["input"]["goal"]}
+    case["binding"] = fingerprint(
+        serial(
+            [
+                case["id"],
+                case["input"],
+                row["summary"],
+                row.get("selected"),
+                row.get("proposal"),
+                row.get("feedback_line"),
+            ]
+        )
+    )
+    case["gap"] = row.get("gap", "model_unknown")
+    case["suggested_rule"] = row.get("duty")
+    return case
+
+
+def certify(case, item, decision):
+    """A local reviewer attests applicability and the factual rubric, never model votes."""
+    from local import safe
+
+    if (
+        decision.get("case") != case["binding"]
+        or decision.get("rule") not in case["rules"]
+    ):
+        raise ValueError("stale role, observation or rule")
+    if decision.get("independent") is not True or decision.get("same_task") is not True:
+        raise ValueError("independent same-task review required")
+    if (
+        case["prefix"]["goal"].strip().lower() in ("未知", "unknown")
+        or case["gap"] == "not_applicable"
+    ):
+        raise ValueError("missing task or inapplicable role")
+    lines = decision["lines"]
+    if not isinstance(lines, list) or not all(type(n) is int for n in lines):
+        raise ValueError("invalid line references")
+    allowed = {e["line"] for e in item["evidence"] if e["text"] or e["images"]}
+    if case.get("evidence_line") and case["evidence_line"] == item.get("next_line"):
+        allowed.add(case["evidence_line"])
+    if not lines or not set(lines) <= allowed or item["interrupted"] or item["gaps"]:
+        raise ValueError("missing independent historical evidence")
+    if not all(
+        safe(decision[k]) and decision[k] not in ("未知", "unknown")
+        for k in ("facts", "criterion")
+    ):
+        raise ValueError("review anonymous facts and criterion")
+    rubric = {k: decision[k] for k in ("facts", "criterion", "rule")}
+    return dict(
+        case,
+        review_rule=decision["rule"],
+        expected=rubric,
+        status="eligible",
+        lines=lines,
+        gap=None,
     )

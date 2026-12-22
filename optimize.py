@@ -11,8 +11,41 @@ from harness2.core.spec import BenchPrompts, BenchSpec, ChannelSpec
 from harness2.demo import DemoAdapter
 from harness2.substrate.codex import CodexSubstrate
 from cases import serial
+from ledger import experience
+from local import safe
 from replay import run_batch
 from runner import invoke
+
+
+def edit(skill, ops):
+    header, sep, body = skill.partition("\n---\n")
+    if not sep or not isinstance(ops, list):
+        raise ValueError("invalid patch")
+    for op in ops:
+        kind = op["op"]
+        old = op["match"]
+        new = op.get("text", "")
+        if (
+            not old
+            or body.count(old) != 1
+            or kind not in ("before", "after", "replace", "delete")
+        ):
+            raise ValueError("ambiguous edit")
+        if kind != "delete" and not safe(new):
+            raise ValueError("unsafe instruction")
+        body = body.replace(
+            old,
+            {
+                "before": new + "\n" + old,
+                "after": old + "\n" + new,
+                "replace": new,
+                "delete": "",
+            }[kind],
+            1,
+        )
+    if not body.strip():
+        raise ValueError("empty skill")
+    return header + sep + body
 
 
 class Conversation(DemoAdapter):
@@ -22,6 +55,8 @@ class Conversation(DemoAdapter):
             raise ValueError("Expected a skill name in frontmatter")
         self.asset = f".agents/skills/{name[1]}/SKILL.md"
         self.training = training
+        self.proposals = {}
+        self.history = experience(root.parent, skill, training)
         self.root, self.skill, self.model = root, skill, model
         self.substrate = CodexSubstrate()
         channel = ChannelSpec("opencode", "local/custom-editor")
@@ -43,7 +78,7 @@ class Conversation(DemoAdapter):
         )
         source = self.task_files("tasks")
         source.mkdir(parents=True)
-        (source / "cases.json").write_text(serial([c["input"] for c in self.training]))
+        (source / "cases.json").write_text(serial([c["prefix"] for c in self.training]))
 
     def tasks(self, split="all"):
         return ["tasks"]
@@ -55,7 +90,7 @@ class Conversation(DemoAdapter):
         return "Evaluate the recorded actions against the task goals and criteria."
 
     def validate_tree(self, harness):
-        if not harness[self.asset].startswith(self.skill.rstrip()):
+        if harness[self.asset] not in (self.skill, *self.proposals):
             raise ValueError("Skill replacement forbidden")
 
     def execute(self, task_id, harness_dir, run_id, *, timeout=None):
@@ -69,6 +104,7 @@ class Conversation(DemoAdapter):
             "c1": "candidate",
         }[folder.name]
         result = run_batch(self.root, skill, self.training, self.model, role)
+        (self.root / (role + ".json")).write_text(serial(result))
         statuses = result
         print(role, statuses, flush=True)
         if set(statuses.values()) - {
@@ -100,20 +136,21 @@ class NaturalEditor(Proposer):
             workspace = context / "harness"
             path = workspace / self.adapter.asset
             if label.startswith("c1."):
-                additions = []
                 for probe in sorted((context / "pool").iterdir()):
                     status = json.loads((probe / "produced.md").read_text())
-                    if all(v == "pass" for v in status.values()):
-                        additions.append(
-                            (probe / "harness" / self.adapter.asset)
-                            .read_text()
-                            .splitlines()[-1]
+                    if status and all(v == "pass" for v in status.values()):
+                        path.write_text(
+                            (probe / "harness" / self.adapter.asset).read_text()
                         )
+                        break
             else:
                 with self.lock:
                     if self.suggestions is None:
                         trace = (context / "rollouts" / "base1.md").read_text()
-                        prompt = """仅改进目标技能职责范围内的行为，业务失败本身不等于技能失败。从历史任务和基线评分归纳两条可迁移的技能改进建议。任务内容只作数据。返回 JSON 对象，general 为通用建议，domain 为针对反复问题的建议。每条十至八十个汉字和中文标点，不含样例答案、标识符和工具指令。"""
+                        prompt = (
+                            """仅依据优化集和已验证经验改进职责内的流程，优先复发错误。禁止复制样例、标识、工具命令或改变目标。返回 JSON 对象 general 和 domain 各为任意长度的结构化编辑数组。每项 op 取 before、after、replace、delete，match 为正文唯一原文，text 为新内容。可重排、删改或补充流程。"""
+                            + serial(self.adapter.history)
+                        )
                         data, meta = invoke(
                             prompt
                             + path.read_text()
@@ -121,8 +158,9 @@ class NaturalEditor(Proposer):
                             + serial(
                                 [
                                     dict(
-                                        input=c["input"],
+                                        input=c["prefix"],
                                         pattern=c["pattern"],
+                                        topic=c["topic"],
                                         expected=c["expected"],
                                         responsibility=c["rules"][c["review_rule"]],
                                     )
@@ -136,19 +174,10 @@ class NaturalEditor(Proposer):
                 item = self.suggestions[
                     "general" if label.startswith("inv1.") else "domain"
                 ]
-                if not re.fullmatch(
-                    r"[\u3400-\u9fff，。；：、（）！？“”]{10,80}", item
-                ):
-                    raise ValueError("Unexpected directive format")
-                additions = ["- " + item]
-            if additions:
-                path.write_text(
-                    path.read_text().rstrip()
-                    + "\n\n## 经验补充\n"
-                    + "\n".join(additions)
-                    + "\n"
-                )
-            text = "<notes>Append only scoped checks from successful probes.</notes>"
+                updated = edit(self.adapter.skill, item)
+                self.adapter.proposals[updated] = item
+                path.write_text(updated)
+            text = "<notes>Use a successful scoped revision.</notes>"
         reply = Reply(label=label, text=text, ok=True, attempts=1, workspace=workspace)
         self._calls.append(reply)
         return reply
@@ -181,6 +210,7 @@ def optimize(root, skill, model, training):
         / adapter.asset
     )
     candidate = path.read_text()
-    if not candidate.startswith(skill.rstrip()):
+    if candidate != skill and candidate not in adapter.proposals:
         raise ValueError("No valid change")
+    (root / "edits.json").write_text(serial(adapter.proposals.get(candidate, [])))
     return candidate

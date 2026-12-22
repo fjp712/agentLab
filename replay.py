@@ -3,6 +3,7 @@
 import hashlib
 import json
 import uuid
+import blind
 from cases import serial
 from runner import invoke, CallError
 from events import ingest
@@ -30,9 +31,8 @@ def grade(case, answer):
         or not isinstance(answer.get("rule"), str)
         or answer["rule"] not in case["rules"]
         or not isinstance(answer.get("basis"), str)
-        or not 1 <= len(answer["basis"].strip()) <= 220
+        or not answer["basis"].strip()
         or not isinstance(answer.get("gap"), str)
-        or len(answer["gap"]) > 220
         or (answer["verdict"] == "unknown" and not answer["gap"].strip())
     ):
         return "invalid_output"
@@ -101,13 +101,21 @@ def evaluate(skill, cases, model, call=invoke):
         return dict(status={c["id"]: str(exc) for c in cases})
 
 
-def run_batch(root, skill, cases, model, role):
+def run_batch(root, skill, cases, model, role, costs=None, findings=None):
     if not cases:
         raise ValueError("empty batch")
     trial = uuid.uuid4().hex
     combined = {}
     for offset in range(0, len(cases), 6):
-        result = evaluate(skill, cases[offset : offset + 6], model)
+        chunk = cases[offset : offset + 6]
+        if "prefix" in cases[0] and cases[0]["expected"] is not None:
+            result = blind.batch(skill, chunk, model)
+            if costs is not None:
+                costs.append(result["details"])
+        else:
+            result = evaluate(skill, chunk, model)
+        if findings is not None:
+            findings.update(result.get("findings", {}))
         combined.update(result["status"])
         write(
             root / f"{trial}-{offset}.json",
@@ -151,23 +159,82 @@ def experiment(root, suite, skill, model):
     try:
         report = {"outcome": "insufficient_evidence"}
         if not all(suite.get(k) for k in ("opt", "validation", "holdout")):
-            if catalog:
+            if suite.get("diagnostic"):
+                pending = suite["diagnostic"]
+                first, second = {}, {}
                 report["baseline"] = run_batch(
-                    root, skill, list(catalog.values()), model, "baseline"
+                    root, skill, pending, model, "baseline", findings=first
                 )
+                if "prefix" in pending[0]:
+                    run_batch(root, skill, pending, model, "baseline", findings=second)
+                    report["gaps"] = {}
+                    for case in pending:
+                        key = case["id"]
+                        a, b = first.get(key, {}), second.get(key, {})
+                        if not a or not b:
+                            gap = "model_unknown"
+                        elif any(a[k] != b[k] for k in ("verdict", "rule", "business")):
+                            gap = "disagreement"
+                        elif a["verdict"] == "unknown":
+                            gap = "model_unknown"
+                        else:
+                            gap = "independent_label_missing"
+                        report["gaps"][key] = [case["gap"], gap]
         else:
+            if any(
+                "prefix" not in c or not isinstance(c["expected"], dict)
+                for c in catalog.values()
+            ):
+                raise ValueError("legacy labels cannot train or evaluate candidates")
             candidate = optimize(root, skill, model, suite["opt"])
+            report.update(
+                base=digest(skill),
+                candidate=digest(candidate),
+                edits=json.loads((root / "edits.json").read_text()),
+                training={
+                    k: json.loads((root / (k + ".json")).read_text())
+                    for k in ("baseline", "candidate")
+                },
+            )
             if candidate == skill:
                 report["outcome"] = "keep_baseline"
             else:
                 (root / "candidate.md").write_text(candidate)
                 for name in ("validation", "holdout"):
-                    before = run_batch(root, skill, suite[name], model, "baseline")
-                    after = run_batch(root, candidate, suite[name], model, "candidate")
-                    report[name] = dict(before=before, after=after)
-                    report["outcome"] = compare(before, after)
-                    if report["outcome"] != "review":
+                    runs = [[], []]
+                    costs = [[], []]
+                    for order in ((0, 1), (1, 0)):
+                        for i in order:
+                            runs[i].append(
+                                run_batch(
+                                    root,
+                                    (skill, candidate)[i],
+                                    suite[name],
+                                    model,
+                                    ("baseline", "candidate")[i],
+                                    costs[i],
+                                )
+                            )
+                    report[name] = dict(before=runs[0], after=runs[1])
+                    outcome = blind.gate(runs)
+                    base, new = map(blind.totals, costs)
+                    report[name]["cost"] = [base, new]
+                    if outcome == "review":
+                        if (
+                            not base
+                            or not new
+                            or not base["tokens"]
+                            or base["calls"] != new["calls"]
+                        ):
+                            outcome = "inconclusive"
+                        elif new["tokens"] * 10 > base["tokens"] * 11:
+                            outcome = "cost_reject"
+                    report["outcome"] = outcome
+                    if outcome != "review":
                         break
+            from ledger import record
+
+            record(root, skill, candidate, report, suite["opt"])
         write(root / "report.json", report)
         return report
     finally:

@@ -4,13 +4,14 @@ import argparse
 import json
 import os
 import re
-import subprocess
+
 from pathlib import Path
 from history import scan, fingerprint
-from cases import contract, reviewed, build, split, state, serial
+from cases import contract, certify, freeze, split, state, serial
 from strata import desktop
+from ledger import experience
 from local import collect, cluster
-from reconstruct import inspect_revision
+
 from replay import digest, experiment, write
 import jev
 
@@ -25,10 +26,15 @@ def private(path):
     return root
 
 
-def prepare(root, items, target, repo=None):
+def prepare(root, items, target, role=None):
     index = {}
     for item in items:
-        path = root / "drafts" / (item["id"] + ".json")
+        path = (
+            root
+            / "drafts"
+            / (role["version"] if role else "discovery")
+            / (item["id"] + ".json")
+        )
         if not path.exists():
             continue
         row = json.loads(path.read_text())
@@ -36,16 +42,6 @@ def prepare(root, items, target, repo=None):
             raise ValueError("source mismatch")
         if not row.get("summary"):
             continue
-        if repo:
-            evidence = root / (
-                item["id"] + "-" + fingerprint(str(repo)) + ".environment.json"
-            )
-            if not evidence.exists():
-                try:
-                    detail = inspect_revision(repo, item)
-                except (OSError, subprocess.SubprocessError, ValueError):
-                    detail = {"unverified": "checkout or check failed"}
-                write(evidence, detail)
         summary = state(row, item)
         index[item["id"]] = (row, item, summary)
     outgoing = sorted(set(s for _, _, s in index.values()))
@@ -65,26 +61,24 @@ def cluster_index(root, index, cfg):
     return {p: fingerprint(serial(sorted(group))) for group in groups for p in group}
 
 
-def route(root, index, topics, role):
+def route(root, index, topics, role, classify=False):
     folder = private(root / "routes")
     cases = []
     for row, item, summary in index.values():
-        path = folder / (fingerprint(summary) + ".json")
-        if not path.exists():
-            write(path, jev.predict(summary, jev.token()))
-        raw = json.loads(path.read_text())
-        decision = jev.parse(
-            dict(model=raw["model"], answers=dict(route=dict(raw, type="choice")))
-        )
+        decision = None
+        if classify:
+            path = folder / (fingerprint(summary) + ".json")
+            if not path.exists():
+                write(path, jev.predict(summary, jev.token()))
+            raw = json.loads(path.read_text())
+            decision = jev.parse(
+                dict(model=raw["model"], answers=dict(route=dict(raw, type="choice")))
+            )
         if role is None:
             cases.append(dict(id=row["id"], route=decision))
             continue
-        case = build(row, item, decision, role)
+        case = dict(row["_case"], route=decision)
         case["topic"] = topics[case["pattern"]]
-        case["binding"] = fingerprint(serial(case["input"]))
-        review = root / "reviews" / role["version"] / (case["id"] + ".json")
-        if review.exists():
-            case = reviewed(case, item, json.loads(review.read_text()))
         cases.append(case)
     if role:
         write(root / ("cases-" + role["version"] + ".json"), cases)
@@ -93,11 +87,12 @@ def route(root, index, topics, role):
     return cases
 
 
-def run(root, cases, skill, model, target):
+def run(root, cases, skill, model, target, iteration="1"):
     registry = root / ("partitions-" + fingerprint(target) + ".json")
     locks = json.loads(registry.read_text()) if registry.exists() else {}
     suite = split(cases, locks)
     write(registry, locks)
+    print("Independent partitions", {k: len(v) for k, v in suite.items()})
     if not any(suite.values()):
         # Diagnostic only. Never train or claim improvement on unknown outcomes.
         suite = {
@@ -112,10 +107,19 @@ def run(root, cases, skill, model, target):
     identity = digest(
         serial(
             [
+                "blind-v2",
+                iteration,
                 target,
                 {
                     k: [
-                        (c["id"], c["input"], c["expected"], c.get("review_rule"))
+                        (
+                            c["id"],
+                            c["input"],
+                            c["expected"],
+                            c.get("review_rule"),
+                            c.get("lines"),
+                            c["topic"],
+                        )
                         for c in v
                     ]
                     for k, v in suite.items()
@@ -147,7 +151,9 @@ def main():
     parser.add_argument("--days", type=int, default=7)
     parser.add_argument("--limit", type=int, default=10)
     parser.add_argument("--desktop", nargs="?", const="app-1", metavar="PROFILE")
-    parser.add_argument("--repo", type=Path)
+    parser.add_argument("--round", default="1")
+    parser.add_argument("--summary-only", action="store_true")
+    parser.add_argument("--jev", action="store_true")
     parser.add_argument("--approve")
     parser.add_argument("--skill", type=Path, help="Reviewed anonymous snapshot only")
     parser.add_argument("--model")
@@ -158,6 +164,8 @@ def main():
         parser.error("Use --model and --skill together")
     if args.approve and args.desktop:
         parser.error("Finish local extraction before approval")
+    if len(set(filter(None, args.exclude + [os.getenv("CODEX_THREAD_ID")]))) < 2:
+        parser.error("Explicitly exclude the source session")
     rows = list(
         scan(
             Path.home() / ".codex/sessions",
@@ -172,33 +180,90 @@ def main():
         r
         for r in rows
         if r["answer"]
+        and r["request"]
         and (r["source"] in selected if selected else args.target in r["skills"])
     ]
-    eligible.sort(key=lambda r: not r["feedback"])
-    print("Scanned", len(rows), "selected turns with answers", len(eligible))
-    cfg = None
-    if args.desktop:
-        cfg = desktop(args.desktop, root)
-        collect(eligible, cfg, root / "drafts", args.limit)
-    index, approval = prepare(
-        root, eligible, args.target, args.repo.resolve() if args.repo else None
+    eligible.sort(key=lambda r: not r.get("next_line"))
+    write(
+        root / "boundaries.json",
+        [
+            dict(
+                source=r["source"],
+                line=r["line"],
+                state="interrupted"
+                if r["interrupted"]
+                else "final"
+                if r["answer"] and r["request"]
+                else "history_missing",
+                gaps=r["gaps"],
+            )
+            for r in rows
+            if r["source"] in selected or (not selected and args.target in r["skills"])
+        ],
     )
-    topics = cluster_index(root, index, cfg)
+    print("Scanned", len(rows), "selected turns with answers", len(eligible))
     skill = args.skill.read_text() if args.skill else ""
     if skill and not re.search(
         r"(?m)^name: *" + re.escape(args.target) + r" *$", skill
     ):
         parser.error("Skill does not match target")
-    if skill and re.search(
-        r"https?://|/Users/|(?:\d+\.){3}\d+|(?:密码|token|password|secret)\s*[:=]",
-        skill,
-        re.I,
+    if (
+        skill
+        and not args.desktop
+        and re.search(
+            r"https?://|/Users/|(?:\d+\.){3}\d+|(?:密码|token|password|secret)\s*[:=]",
+            skill,
+            re.I,
+        )
     ):
         parser.error("Sanitize the skill snapshot")
     role = contract(args.target, skill) if skill else None
     if role:
         write(root / ("role-" + role["version"] + ".json"), role)
-    token = digest(serial(["role-v1", approval, digest(skill), args.model]))
+    cfg = desktop(args.desktop, root) if args.desktop else None
+    if cfg:
+        cfg["evidence"] = not args.summary_only
+        collect(
+            eligible,
+            cfg,
+            root / "drafts" / (role["version"] if role else "discovery"),
+            args.limit,
+            role,
+        )
+    index, approval = prepare(root, eligible, args.target, role)
+    topics = cluster_index(root, index, cfg)
+    previews = []
+    if role:
+        for row, item, _ in index.values():
+            case = freeze(row, item, role)
+            review = root / "reviews" / role["version"] / (case["id"] + ".json")
+            if review.exists():
+                case = certify(case, item, json.loads(review.read_text()))
+            case["topic"] = topics[case["pattern"]]
+            row["_case"] = case
+            previews.append(case)
+        write(root / "review-preview.json", previews)
+    registry = root / ("partitions-" + fingerprint(args.target) + ".json")
+    locks = json.loads(registry.read_text()) if registry.exists() else {}
+    planned = split(previews, locks)
+    memory = experience(root, skill, planned["opt"]) if planned["opt"] else []
+    write(root / "experience-preview.json", memory)
+    token = digest(
+        serial(
+            [
+                "blind-v2",
+                approval,
+                memory,
+                locks,
+                previews,
+                topics,
+                digest(skill),
+                args.model,
+                args.round,
+                args.jev,
+            ]
+        )
+    )
     print(
         "Drafts",
         len(index),
@@ -209,12 +274,12 @@ def main():
         return
     if token != args.approve or not index:
         parser.error("Preview changed or empty")
-    cases = route(root, index, topics, role)
+    cases = route(root, index, topics, role, args.jev)
     if not role:
         return
-    print("Independent partitions", {k: len(v) for k, v in split(cases).items()})
+
     if skill:
-        print(run(root, cases, skill, args.model, args.target)["outcome"])
+        print(run(root, cases, skill, args.model, args.target, args.round)["outcome"])
 
 
 if __name__ == "__main__":

@@ -8,7 +8,7 @@ import re
 from collections import Counter
 
 START = re.compile(
-    r"^(?:# AGENTS|# Context from|<|\[?system\b|You are |This session |The following |You have |# Instructions)",
+    r"^(?:# AGENTS|# Context from|<(?:environment_context|permissions|instructions|turn_aborted)|\[?system\b|You are |This session |The following |You have |# Instructions)",
     re.I,
 )
 FAILED = re.compile(
@@ -64,10 +64,10 @@ def user_text(payload):
         return ""
     parts = text_parts(payload.get("content"))
     # Ignore long injected context blocks and structured system messages.
-    if not 1 <= len(parts) <= 3:
+    if not parts:
         return ""
     msg = " ".join(parts).strip()
-    if not msg or len(msg) > 1200 or START.match(msg) or "```" in msg:
+    if not msg or START.match(msg):
         return ""
     return msg
 
@@ -94,35 +94,101 @@ def sessions(base, day, excluded):
         yield fingerprint(name), path
 
 
-def turns(stream, source, day):
+def turns(stream, source, day, excluded=()):
     current = None
-    cwd = None
+    cwd = turn = None
+    calls = {}
     for n, line in enumerate(stream, 1):
         try:
             row = json.loads(line)
         except (ValueError, RecursionError):
+            if current:
+                current["gaps"].append("collection_omission")
+                yield current
+                current = None
             continue
         if not isinstance(row, dict) or not isinstance(p := row.get("payload"), dict):
             continue
-        if row.get("type") in ("session_meta", "turn_context") and p.get("cwd"):
-            cwd = p["cwd"]
-        if row.get("type") != "response_item":
-            continue
+        event = row.get("type")
         kind = p.get("type", "")
+        if event in ("session_meta", "turn_context") and p.get("cwd"):
+            cwd = p["cwd"]
+        if event in ("turn_context", "event_msg") and p.get("turn_id"):
+            turn = p["turn_id"]
+        if current and (
+            current["cwd"] != cwd
+            or (
+                turn
+                and current["turn"]
+                and turn != current["turn"]
+                and not current["answer"]
+            )
+        ):
+            yield current
+            current = None
+        delegated = None
+        if event == "response_item":
+            if kind == "agent_message" and p.get("author") == "/root":
+                delegated = " ".join(text_parts(p.get("content")))
+            elif (
+                kind == "function_call_output"
+                and p.get("namespace") == "codex_app"
+                and p.get("name") in ("send_message_to_thread", "create_thread")
+            ):
+                envelope = str(p.get("output"))
+                match = re.search(r"<input>(.*?)</input>", envelope, re.S)
+                if "<codex_delegation>" in envelope and match:
+                    delegated = "" if any(x in envelope for x in excluded) else match[1]
+        if delegated is not None:
+            if current:
+                yield current
+                current = None
+            kind = "message"
+            p = dict(type=kind, role="user", content=delegated)
+        # A completed task can wait for an adjacent message, never absorb later tools.
+        if (
+            current
+            and current["answer"]
+            and not (kind == "message" and p.get("role") == "user")
+        ):
+            if event == "response_item" and (
+                kind in ("custom_tool_call", "function_call")
+                or p.get("role") == "assistant"
+            ):
+                yield current
+                current = None
+            else:
+                continue
+        if event == "event_msg" and current:
+            if kind in ("turn_aborted", "task_aborted"):
+                current.update(interrupted=True, answer="")
+                yield current
+                current = None
+            elif (
+                kind == "task_complete"
+                and p.get("last_agent_message")
+                and not current["answer"]
+            ):
+                current.update(answer=p["last_agent_message"], answer_line=n)
+        if event != "response_item":
+            continue
         if kind == "message" and p.get("role") == "user":
             text = user_text(p)
-            if not text:
-                # Never connect two unrelated tasks across an omitted long request.
-                if current and not START.match(
-                    " ".join(text_parts(p.get("content"))).strip()
-                ):
-                    yield current
-                    current = None
-                continue
             if current:
-                if current["cwd"] == cwd:
-                    current.update(feedback=text, feedback_line=n)
+                if text and current["answer"]:
+                    current.update(next_message=text, next_line=n)
                 yield current
+                current = None
+            if not text:
+                continue
+            orphan = False
+        elif not current and kind in ("custom_tool_call", "function_call"):
+            text = ""
+            orphan = True
+        else:
+            orphan = None
+        if orphan is not None:
+            calls = {}
             commits, cells = set(), set()
             current = dict(
                 source=source,
@@ -130,6 +196,11 @@ def turns(stream, source, day):
                 line=n,
                 cwd=cwd,
                 request=text,
+                turn=turn,
+                interrupted=False,
+                progress=[],
+                evidence=[],
+                gaps=["history_missing"] if orphan else [],
                 answer="",
                 feedback="",
                 skills=[],
@@ -142,13 +213,18 @@ def turns(stream, source, day):
         if kind == "message" and p.get("role") == "assistant":
             answer = " ".join(text_parts(p.get("content"))).strip()
             if answer:
-                current["answer"] = answer[:1800]
+                if p.get("phase") == "final_answer":
+                    current.update(answer=answer, answer_line=n)
+                else:
+                    current["progress"].append((n, answer))
         elif kind in ("custom_tool_call", "function_call"):
             raw = p.get("input") or p.get("arguments") or ""
             for name in re.findall(r"/skills/([a-zA-Z0-9_-]+)/SKILL\.md", str(raw)):
                 if name not in current["skills"]:
                     current["skills"].append(name)
             call = p.get("call_id")
+            if call:
+                calls[call] = n
             if call and re.search(r"\bgit\s+commit\b", str(raw)):
                 commits.add(call)
             elif call and p.get("name") == "wait":
@@ -160,7 +236,30 @@ def turns(stream, source, day):
                     commits.add(call)
             current["actions"].append(str(p.get("name", ""))[:80])
         elif kind in ("custom_tool_call_output", "function_call_output"):
-            current["tools"][verdict(p.get("output"))] += 1
+            origin = calls.pop(p.get("call_id"), None)
+            if not origin or current["answer"]:
+                continue
+            output = p.get("output")
+            status = verdict(output)
+            current["tools"][status] += 1
+            images = (
+                [
+                    fingerprint(str(part))
+                    for part in output
+                    if isinstance(part, dict) and "image" in part.get("type", "")
+                ]
+                if isinstance(output, list)
+                else []
+            )
+            current["evidence"].append(
+                dict(
+                    line=n,
+                    call_line=origin,
+                    status=status,
+                    images=images,
+                    text="\n".join(text_parts(output)),
+                )
+            )
             if p.get("call_id") not in commits:
                 continue
             for part in text_parts(p.get("output")):
@@ -179,6 +278,6 @@ def scan(base, excluded, days=7, today=None):
         day = (today or date.today()) - timedelta(days=i)
         for source, path in sessions(base, day, excluded):
             with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as stream:
-                for item in turns(stream, source, day):
+                for item in turns(stream, source, day, excluded):
                     item["id"] = fingerprint(json.dumps(item, sort_keys=True))
                     yield item

@@ -1,48 +1,38 @@
-# 真实会话实验
+# 从历史任务到候选评审
 
 ## 本机准备
 
-在 Strata 桌面端加载本地模型。确认左下角显示已就绪，切到「监控 → 详细 → 最近请求」。Agent Lab 读取桌面端的活动配置，仅连接 127.0.0.1。不会单独启动服务、切换到云模型或自动卸载桌面模型。当前适配 macOS 的 Strata 桌面端，可用 --desktop app-1 指定配置。没有活动实例时先在桌面端加载。
-
-使用受信任的本地配置。将实验目录 ROOT 放在 Git 仓库之外，权限为 700。设置 TARGET 为技能名。SKILL 指向经审核的匿名副本，保留与 TARGET 一致的 name 和 description，去掉项目标识、路径、代码、凭据等。MODEL 为 Codex CLI 可用的模型名。当前线程 ID 来自 CODEX_THREAD_ID，在独立终端中请给 THREAD 设置要排除的当前线程 ID。
+使用 Python 3.12 及仓库锁定的 Harness²。在 Strata 桌面端加载本地模型，通过「监控 → 详细 → 最近请求」核对。只连接桌面实例的 127.0.0.1，不启动其他服务。ROOT 为 Git 之外、权限 700 的私人目录。同一项目跨轮沿用 ROOT。TARGET 为技能目录名，SKILL 为已去标识的技能副本。保留单行 name、description 和职责。不要传真实安装路径。MODEL 为 Codex CLI 模型名。设置 THREAD 和 SOURCE 为需排除的当前和来源会话 ID。
 
 ~~~sh
-THREAD="${CODEX_THREAD_ID:-$THREAD}"
-python cycle.py --root "$ROOT" --target "$TARGET" --exclude "$THREAD" \
-  --skill "$SKILL" --model "$MODEL" --desktop
+python cycle.py --root "$ROOT" --target "$TARGET" --exclude "$THREAD" --exclude "$SOURCE" \
+  --skill "$SKILL" --model "$MODEL" --desktop app-1
 ~~~
 
-默认按工具调用中出现的 Skill 路径查找，引用只能说明有关联。也可追加一个或多个 --session "$ROLLOUT" 直接给出会话，按文件名与允许窗口内的本机记录核对，无需该会话引用过目标技能。两阶段要使用相同选择。--days 范围为 1 至 7，--limit 默认每次新增 10 条。优先有后续反馈的记录。已提取的条目按内容指纹复用。
+最近七个自然日以本机日期及 rollout 文件日期为准。可用 --days 缩短窗口，--limit 控制每次新增条数，--session 指定窗口中的文件名。默认只按工具参数中的 Skill 路径筛选，引用不证明实际履职。--round 指定实验轮次，默认 1。预览与审批参数须一致。可用 --summary-only 先提炼任务与回答，暂缓查阅工具正文并标注缺口。去掉此参数重跑桌面提炼，可补查证据。
 
-每个窗口取一条用户请求、该轮最后一条助手消息、工具结果计数及下一条用户消息。长消息、注入的上下文和代码块可能被过滤或截断。模型仅在本机处理这些内容。每批最多 24 种问题做语义聚类，跨批还按来源和文字相似度合并，可能漏掉跨批的同义表述。
+## 历史边界与独立复核
 
-可追加 --repo "$PROJECT" 指向受信任的本地 Git 根目录。仅在会话工作目录与仓库一致、找到关联的提交输出且父提交唯一时创建临时工作树。记录清单指纹、差异检查和变更的 Python、JSON 文件语法检查。不会重跑历史命令、下载依赖或访问数据库。输出位于 *.environment.json，环境检查不能自动证明业务行为。工作树在检查后移除。
+- 每条显式请求独立建档，包括 Codex 委托及父任务交给子任务的消息。进度、最终回答和中断分开。未标注阶段的助手文本只作进度，允许完成事件补充最终回答。换目录、损坏行及未完成时换轮都切断关联。相邻用户消息仅作为反馈候选，需本机判断确认或纠正并有原文锚点。独立复核时仍须确认同一任务。不会查看当前仓库、重新执行命令或改判历史。
+- boundaries.json、drafts/版本/ 和 strata.jsonl 保存边界、来源指纹、日期、行号、工具结果索引及桌面请求状态。回到当天目录按文件名的 SHA-256 前 24 位定位来源。只读取配对 call_id 的结果，按需分段摘要。截图按行号和指纹回查，仅供本机人工核实，不推断图片内容。长文本分段概括仍可能遗漏。history_missing、collection_omission、summary_omission、not_applicable、model_unknown、disagreement 分别标识历史缺失、采集遗漏、摘要遗漏、职责不适用、无法判断、复评分歧。
+- 独立请求生成匿名任务前缀，只看原请求。后续观察、反馈和职责用于另行拟定判据。review-preview.json 中的 binding 绑定来源、任务、版本和摘要。role-版本.json 中 0 为职责描述，其余按非标题正文行编号。复杂 YAML 和跨请求隐含上下文需人工核对。
+- 工具证据存在时，桌面模型可仅根据任务、职责和工具事实在本地 draft 的 proposal 中提出证据行和判据，不读取历史最终回答。提议不参与评分。复核原始证据后，在 reviews/版本/案例编号.json 写下独立核准的事实和判据。以下仅示意格式。lines 必须引用该任务工具结果、截图或锚定反馈。请求、助手自述、模型投票不能单独作证。核实前缀充分、事实可靠、职责适用及同一任务后才能填写。事实与判据都须匿名。只允许凭真实证据补录，存疑留空。
 
-## 审核与评分
-
-查看 ROOT 中的 preview.json 和将要使用的技能副本。自动检查可拒绝部分原文重叠、非中文标识和明显敏感格式，不能保证发现所有中文专名。发现问题时停止外发并核对 drafts 中相应记录。将预览打印的摘要值填入 APPROVAL。Jev 的 TYPESAFE_API_KEY 由环境变量或仓库本地权限 600 的 .env 提供。不要提交密钥。
-
-~~~sh
-python cycle.py --root "$ROOT" --target "$TARGET" --exclude "$THREAD" \
-  --skill "$SKILL" --model "$MODEL" --approve "$APPROVAL"
+~~~json
+{"case":"对应 binding","rule":"1","lines":[23],"independent":true,"same_task":true,"facts":"清点结果少一件","criterion":"明确指出数量差异并说明依据"}
 ~~~
 
-预览阶段不调用 Jev 或 Codex。省略两个阶段的 --skill 和 --model 可只做发现和分类。Jev 收到经检查的匿名摘要。Codex 判题只接收匿名目标、动作、条件及已审核的技能副本。生成候选时可使用优化集的标签及运行状态。真实历史、源码、身份信息和保留集答案不能进入候选生成。原始摘要中的判断条件是草案，仍可能误解需求。
+## 隐私审查与实验
 
-## 同一份记录如何切换角色
+补录后重新预览。逐项检查 preview.json、review-preview.json、技能副本及 experience-preview.json 中的复用经验。格式和原文重叠检查无法识别所有敏感信息。清除专名、路径、代码、密钥等，无法确认时停止。不要外发原文或图片。核对摘要值后将 --desktop app-1 换为 --approve "$APPROVAL"。可在两步都加 --jev，用 TYPESAFE_API_KEY 对匿名反馈辅助分类。分类不参与选题和评分。审批值仅授权本次匿名调用。
 
-指定相同的 --session 和 ROOT，更换 --target 与 --skill，重新预览并审核。会话摘要及 Jev 的反馈分类可复用。角色来自已审核副本中单行 name、description 和正文。每条非标题正文按行编号，适合一行一条职责。当前不解析复杂 YAML。这份职责清单在原版与候选评分时保持不变，避免候选通过降低标准得分。
+无独立证据时仅做两轮匿名诊断，业务结果与职责分开，标记分歧，不算准确率。分区不全时不生成候选。相同来源、聚类及近似问题合组，分区锁保存在 partitions 文件。冲突组隔离。优化器只看优化集。结构化操作 before、after、replace、delete 按唯一正文片段顺序执行，保留头部。Harness² 探索两条编辑路径，每条可包含多步。
 
-每道题有两个独立判断。business 表示摘要中的业务条件是否满足，取 met、unmet、unknown。verdict 表示历史动作是否履行指定职责，取 ok、miss、unknown。业务未达标时，准确报告问题可能符合检查者职责。若职责是交付修复，仅报告问题无法证明修复完成。摘要缺少证明或职责不适用时应给出 unknown 和证据缺口。判断仅限摘要能支持的行为。
+验证集先行。原版和候选各看同一匿名前缀，独立生成回答。另一次无版本标识的调用根据冻结职责和核准事实评判，要求引用回答。每集交换先后顺序重复两次。缺失、弃权、分歧、退化均不能通过。每集均须稳定改善且平均生成总词元增幅不超过 10%。输入加输出计费量作为成本代理，耗时另列，裁判开销保留在明细中。相同实验复用 report.json。只有验证通过才启用保留集。保留集不能反复用于调参。
 
-没有预先指定职责时，模型从清单选取最相关一项做诊断。findings 逐项记录 rule、business、verdict、basis 和 gap。引用编号必须存在，动作需与匿名摘要一致。原始用户反馈、Jev 分类、业务达标与否都不能直接作为 Skill 对错的标签。诊断记录保持未验证。
+## 私有版本和长期观测
 
-若有独立核查证据，在 ROOT/reviews/技能版本指纹/案例编号.json 写入 case、rule、line、expected 四个字段。case 取 cases-版本指纹.json 内的 binding。rule 为 role-版本指纹.json 中的字符串编号。line 取来源请求或反馈的行号。expected 填历史动作就该项职责应判的 ok 或 miss。复评会指定这条职责，不展示答案。修改角色、版本或输入都会使原标签失效。没有明确证据时不补录。当前需要独立复核后才能进入有标签的对照实验。
+ledger.sqlite 按原版和主题汇总优化集错误，按不同任务数和复发轮数排序。相同任务在同轮只计一次。仅复用优化集由失败转通过的编辑，保留集答案不回流。review 仅代表可送审。在 Python 中用以下接口，root 是经过 cycle.private 检查的 Path。run 为报告目录名，version 为报告内 candidate 的完整 SHA-256。
 
-## 结果在哪
-
-- strata.jsonl 记录桌面请求的时间、配置名、模型、端口、状态、词元数及耗时，不保存请求文本和认证信息。
-- drafts、clusters.json、routes、cases-版本指纹.json 保存本机来源索引、相近问题、Jev 分类和案例。每次运行使用独立的 ROOT 管理一个实验范围，复跑沿用同一 ROOT。
-- partitions 文件固定历史分组。冲突分组不训练。不同阶段隔离，训练、验证和保留集缺一就不生成候选。完全相同的实验复用报告。
-- 实验子目录的 report.json 记录结论，events.jsonl 和 issues.json 分开列出问题与待复核记录。模型给出的 miss 只是一项判断，必须对照独立标签才知道模型是否判对。
-- 原版通过而候选失败时拒绝候选。验证与保留集均改善且无退化时仅提交人工评审。不会自动替换 Skill。
+- ledger.decide(root, run, version, action, actor) 记录人工决定并返回对应私有快照正文。首次可 approve 或 reject，仅批准后能 rollback，回滚返回原版。ledger.snapshot(root, run) 读取该次实验目前生效的私有副本并校验指纹。调用者负责保管本机目录和确认审批人。无安装、发布或替换接口。
+- ledger.observe(root, version, task, success, tokens) 手工录入独立核实的后续结果及实测总词元，task 使用稳定匿名任务号。每版本每任务一次。ledger.trends(root) 按 UTC 日和版本汇总。ledger.paired(root, base, candidate) 只对两版都有记录的任务计算成功率与词元差，无配对时差值为空。不能据此推断因果或货币收益。
