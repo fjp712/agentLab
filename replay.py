@@ -149,7 +149,7 @@ def compare(before, after):
     )
 
 
-def experiment(root, suite, skill, model):
+def experiment(root, suite, skill, model, *, previous=None):
     from optimize import optimize
 
     root.mkdir(mode=0o700)
@@ -158,7 +158,7 @@ def experiment(root, suite, skill, model):
     catalog = {c["id"]: c for group in suite.values() for c in group}
     try:
         report = {"outcome": "insufficient_evidence"}
-        if not all(suite.get(k) for k in ("opt", "validation", "holdout")):
+        if not suite.get("opt"):
             if suite.get("diagnostic"):
                 pending = suite["diagnostic"]
                 first, second = {}, {}
@@ -181,26 +181,44 @@ def experiment(root, suite, skill, model):
                             gap = "independent_label_missing"
                         report["gaps"][key] = [case["gap"], gap]
         else:
-            if any(
-                "prefix" not in c or not isinstance(c["expected"], dict)
-                for c in catalog.values()
-            ):
-                raise ValueError("legacy labels cannot train or evaluate candidates")
-            candidate = optimize(root, skill, model, suite["opt"])
+            if any("prefix" not in c for c in catalog.values()):
+                raise ValueError("missing frozen prefix")
+            if previous:
+                saved = json.loads((previous / "report.json").read_text())
+                candidate = (previous / "candidate.md").read_text()
+                if digest(candidate) != saved["candidate"] or saved["base"] != digest(
+                    skill
+                ):
+                    raise ValueError("version mismatch")
+                write(root / "edits.json", saved["edits"])
+                write(root / "reflection.json", saved["reflection"])
+                report["origin"] = previous.name
+            else:
+                candidate = optimize(root, skill, model, suite["opt"])
             report.update(
                 base=digest(skill),
                 candidate=digest(candidate),
                 edits=json.loads((root / "edits.json").read_text()),
-                training={
-                    k: json.loads((root / (k + ".json")).read_text())
-                    for k in ("baseline", "candidate")
-                },
+                reflection=json.loads((root / "reflection.json").read_text()),
+                training={},
             )
+            labelled = [c for c in suite["opt"] if isinstance(c["expected"], dict)]
+            if labelled:
+                for label, body in (("baseline", skill), ("candidate", candidate)):
+                    report["training"][label] = run_batch(
+                        root, body, labelled, model, label
+                    )
             if candidate == skill:
                 report["outcome"] = "keep_baseline"
             else:
                 (root / "candidate.md").write_text(candidate)
-                for name in ("validation", "holdout"):
+                report["outcome"] = "pending_validation"
+                ready = all(
+                    suite.get(k)
+                    and all(isinstance(c["expected"], dict) for c in suite[k])
+                    for k in ("validation", "holdout")
+                )
+                for name in ("validation", "holdout") if ready else ():
                     runs = [[], []]
                     costs = [[], []]
                     for order in ((0, 1), (1, 0)):

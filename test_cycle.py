@@ -150,21 +150,21 @@ class Cycle(unittest.TestCase):
             self.assertNotIn("清点货品", prompt)
             self.assertNotIn("制定预算", prompt)
             return dict(
-                general=[
+                edits=[
                     dict(
                         op="replace",
                         match="Check task.",
                         text="经验补充 Check each result.",
                     )
                 ],
-                domain=[
-                    dict(op="after", match="Check task.", text="经验补充 逐项核对结果")
-                ],
+                notes="compare",
+                text="NO_ENTRY",
             ), {}
 
         with (
             tempfile.TemporaryDirectory() as tmp,
             patch("blind.batch", score),
+            patch("optimize.answer", return_value=("observations", {})),
             patch("optimize.invoke", propose),
         ):
             folder = Path(tmp) / "run"

@@ -149,32 +149,12 @@ class LocalOnly(unittest.TestCase):
                 main()
             self.assertTrue((root / "local/review-preview.json").exists())
             self.assertFalse((root / "preview.json").exists())
-            clean = root / "anonymous.md"
-            clean.write_text(
-                "---\nname: audit\ndescription: Check records\n---\nCheck result."
-            )
+            route.assert_not_called()
             with (
                 patch(
-                    "sys.argv",
-                    argv
-                    + [
-                        "--prepare-export",
-                        "--export-skill",
-                        str(clean),
-                        "--model",
-                        "mock",
-                    ],
-                ),
-                patch(
-                    "local.chat",
-                    side_effect=[
-                        {"goal": "传输表格"},
-                        dict(action="已处理", criterion="核对结果", pattern="数据交付"),
-                    ],
-                ),
+                    "cycle.trial", return_value={"outcome": "pending_validation"}
+                ) as run,
+                patch("sys.argv", argv[:-1] + ["--model", "mock"]),
             ):
                 main()
-            preview = (root / "review-preview.json").read_text()
-            self.assertIn("传输表格", preview)
-            self.assertNotIn("example", preview)
-            route.assert_not_called()
+                run.assert_called_once()

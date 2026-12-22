@@ -124,7 +124,7 @@ class TestBlind(unittest.TestCase):
         def editor(prompt, name):
             self.assertNotIn("制定预算", prompt)
             ops = [dict(op="replace", match="Check task.", text="Recheck task.")]
-            return dict(general=ops, domain=ops), {}
+            return dict(edits=ops, notes="recheck", text="NO_ENTRY"), {}
 
         with (
             tempfile.TemporaryDirectory() as tmp,

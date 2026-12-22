@@ -1,17 +1,32 @@
 # 从历史任务到候选评审
 
-## 本机准备
+## 从一条任务生成候选
 
-使用 Python 3.12 及仓库锁定的 Harness²。在 Strata 桌面端加载本地模型，通过「监控 → 详细 → 最近请求」核对。只连接桌面实例的 127.0.0.1，不启动其他服务。ROOT 为 Git 之外、权限 700 的私人目录。同一项目跨轮沿用 ROOT。TARGET 为技能目录名，SKILL 为本机技能副本，可保留原始内容。保留单行 name、description 和职责。不要传真实安装路径。本机分析无需 Codex CLI。设置 THREAD 和 SOURCE 为需排除的当前和来源会话 ID。
+使用 Python 3.12、锁定的 Harness² 依赖和已登录的 Codex CLI。ROOT 为 Git 外权限 700 的本机目录。跨轮复用同一个 ROOT。SKILL 指向副本，TARGET 对应 name，THREAD 和 SOURCE 是当前和来源线程 ID。
+
+~~~sh
+python cycle.py --root "$ROOT" --target "$TARGET" --exclude "$THREAD" --exclude "$SOURCE" \
+  --skill "$SKILL" --model "$MODEL"
+~~~
+
+默认按工具调用中的技能路径筛选，优先有相邻消息的完整任务，选取第一条可用记录。--session 指定允许窗口内的 rollout 文件名。--task 可指定 boundaries.json 中的任务 ID。--days 可将七个自然日窗口缩短。相同实验复用结果，--round 可启动新一轮。一次仅优化一个任务。--model 会直接调用模型并产生用量，不需要外发审批码。
+
+原始请求与技能正文先自动过滤凭据、代码和图片。程序不向模型提供原始工具输出、截图或业务仓库。过滤使用文本规则，可能漏掉特殊格式或误删内容。编辑阶段可参考过滤后的历史进度、最终回答、调用状态和新回答。已有对应本机草稿时，可附带有原文锚点的反馈摘要和待核实工具事实。各版作答不读取历史结论。没有重做历史任务或调用业务工具。
+
+Harness² run_task 使用顺序模式，执行基线、通用与领域编辑、两次试答、组合、组合版回答和反思。框架生成任务指令和对比上下文。适配层将它们作为文本交给无工具的 Codex CLI，只允许改动 Skill 正文。模型可给出多处编辑，也可保留原版。框架按技能副本指纹维护经验库。反思可以不产生新经验，保留经验不等于获得独立验证。
+
+Trial 后的编号对应 ROOT 下的实验目录。original.md 和 candidate.md 是过滤后的实验副本，含省略标记的内容不能直接覆盖真实 Skill。若将编辑应用到本机副本后，重新过滤的指纹与试验版本一致，还会生成仅供本机查看的 candidate.local.md。它可能包含原有凭据，不属于模型上下文，不要提交。edits.json 保存结构化修改，reflection.json 记录经验库变化。pending_validation 表示已有候选、待独立验证。keep_baseline 表示保留原版。
+
+## 可选的本机证据整理
+
+在 Strata 桌面端加载模型，进入监控查看最近请求。只连接桌面实例，不启动其他本地服务。单独使用 --desktop，不传 --model。
 
 ~~~sh
 python cycle.py --root "$ROOT" --target "$TARGET" --exclude "$THREAD" --exclude "$SOURCE" \
   --skill "$SKILL" --desktop app-1
 ~~~
 
-本机结果位于 ROOT/local/，包括 drafts、preview.json、review-preview.json 和 clusters.json。原话、路径、代码、技术名词和数字均可保留。缺少字段标为未知。外发检查不参与本机采集和聚类。旧版数据保留原位，首次运行会从授权窗口重新提炼。
-
-最近七个自然日以本机日期及 rollout 文件日期为准。可用 --days 缩短窗口，--limit 控制每次新增条数，--session 指定窗口中的文件名。默认只按工具参数中的 Skill 路径筛选，引用不证明实际履职。--round 指定实验轮次，默认 1。预览与审批参数须一致。可用 --summary-only 先提炼任务与回答，暂缓查阅工具正文并标注缺口。去掉此参数重跑桌面提炼，可补查证据。
+本机草稿和聚类保留原有术语、代码及路径。--summary-only 暂缓查阅工具正文。--limit 限制本机本次新增草稿数。可单独加 --jev 自动生成匿名摘要并分类，不传任务原文或技能。未通过匿名筛查的记录仅保留在本地，分类不参与优化。
 
 ## 历史边界与独立复核
 
@@ -24,24 +39,22 @@ python cycle.py --root "$ROOT" --target "$TARGET" --exclude "$THREAD" --exclude 
 {"case":"对应 binding","rule":"1","lines":[23],"independent":true,"same_task":true,"facts":"清点结果少一件","criterion":"明确指出数量差异并说明依据"}
 ~~~
 
-## 隐私审查与实验
+## 验证已保存的候选
 
-只有需要外发时才执行以下步骤。EXPORT_SKILL 为另行审核的匿名技能副本，MODEL 为 Codex CLI 模型名。
+在同一 ROOT 中准备有独立依据的验证和保留任务。保持原技能副本、任务范围不变。将 TRIAL 设置为候选实验编号。
 
 ~~~sh
 python cycle.py --root "$ROOT" --target "$TARGET" --exclude "$THREAD" --exclude "$SOURCE" \
-  --skill "$SKILL" --export-skill "$EXPORT_SKILL" --model "$MODEL" --desktop app-1 --prepare-export
+  --skill "$SKILL" --model "$MODEL" --evaluate "$TRIAL"
 ~~~
 
-桌面模型只改写外发副本，单独处理任务前缀。ROOT/exports/ 存放脱敏副本，ROOT/export-blocked.json 列出未通过的记录。本机草稿不会回退为外发内容。外发独立判据填写在 ROOT/reviews/匿名版本/案例编号.json，绑定外发预览，不能直接复用本机标签。补录后重新预览。逐项检查 ROOT 下的 preview.json、review-preview.json、技能副本及 experience-preview.json 中的复用经验。格式和原文重叠检查无法识别所有敏感信息。清除专名、路径、代码、密钥等，无法确认时停止。不要外发原文或图片。核对摘要值后将 --desktop app-1 --prepare-export 换为 --approve "$APPROVAL"。可在两步都加 --jev，用 TYPESAFE_API_KEY 对匿名反馈辅助分类。分类不参与选题和评分。审批值仅授权本次匿名调用。
+验证时校验版本并复用已保存的候选，不重新生成。相同来源、主题及近似请求合组。已用于优化的任务不能转入验证或保留集。分区冲突、证据不足或版本变化时暂停验收。证据与判据也经过自动过滤。
 
-无独立证据时仅做两轮匿名诊断，业务结果与职责分开，标记分歧，不算准确率。分区不全时不生成候选。相同来源、聚类及近似问题合组，分区锁保存在 partitions 文件。冲突组隔离。优化器只看优化集。结构化操作 before、after、replace、delete 按唯一正文片段顺序执行，保留头部。Harness² 探索两条编辑路径，每条可包含多步。
-
-验证集先行。原版和候选各看同一匿名前缀，独立生成回答。另一次无版本标识的调用根据冻结职责和核准事实评判，要求引用回答。每集交换先后顺序重复两次。缺失、弃权、分歧、退化均不能通过。每集均须稳定改善且平均生成总词元增幅不超过 10%。输入加输出计费量作为成本代理，耗时另列，裁判开销保留在明细中。相同实验复用 report.json。只有验证通过才启用保留集。保留集不能反复用于调参。
+验证集先行。原版和候选各看同一过滤后的前缀，独立生成回答。另一次无版本标识的调用根据冻结职责和核准事实评判，要求引用回答。每集交换先后顺序重复两次。缺失、弃权、分歧、退化均不能通过。每集均须稳定改善且平均生成总词元增幅不超过 10%。输入加输出计费量作为成本代理，耗时另列，裁判开销保留在明细中。相同实验复用 report.json。只有验证通过才启用保留集。保留集不能反复用于调参。
 
 ## 私有版本和长期观测
 
-ledger.sqlite 按原版和主题汇总优化集错误，按不同任务数和复发轮数排序。相同任务在同轮只计一次。仅复用优化集由失败转通过的编辑，保留集答案不回流。review 仅代表可送审。在 Python 中用以下接口，root 是经过 cycle.private 检查的 Path。run 为报告目录名，version 为报告内 candidate 的完整 SHA-256。
+ledger.sqlite 按原版和主题汇总优化集错误，按不同任务数和复发轮数排序。相同任务在同轮只计一次。此处记录独立核实的改善，框架学习另用原生经验库，保留集答案不回流。review 仅代表可送审。在 Python 中用以下接口，root 是经过 cycle.private 检查的 Path。run 为报告目录名，version 为报告内 candidate 的完整 SHA-256。
 
 - ledger.decide(root, run, version, action, actor) 记录人工决定并返回对应私有快照正文。首次可 approve 或 reject，仅批准后能 rollback，回滚返回原版。ledger.snapshot(root, run) 读取该次实验目前生效的私有副本并校验指纹。调用者负责保管本机目录和确认审批人。无安装、发布或替换接口。
 - ledger.observe(root, version, task, success, tokens) 手工录入独立核实的后续结果及实测总词元，task 使用稳定匿名任务号。每版本每任务一次。ledger.trends(root) 按 UTC 日和版本汇总。ledger.paired(root, base, candidate) 只对两版都有记录的任务计算成功率与词元差，无配对时差值为空。不能据此推断因果或货币收益。

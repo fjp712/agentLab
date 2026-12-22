@@ -73,7 +73,7 @@ def related_to_previous(case, other):
     )
 
 
-def split(cases, locks=None):
+def split(cases, locks=None, *, destinations=("opt", "validation", "holdout")):
     """Connected components prevent same-session and near-duplicate leakage."""
     locks = {} if locks is None else locks
     # Match anonymous near-duplicates even if their original session has aged out.
@@ -126,7 +126,11 @@ def split(cases, locks=None):
                 prior.add(sample["partition"])
         if len(prior) > 1:
             continue
-        dest = next(iter(prior)) if prior else min(suite, key=lambda k: len(suite[k]))
+        dest = (
+            next(iter(prior))
+            if prior
+            else min(destinations, key=lambda k: len(suite[k]))
+        )
         locks.update(dict.fromkeys(keys, dest))
         for c in group:
             locks.setdefault("_examples", {})[c["id"]] = dict(
