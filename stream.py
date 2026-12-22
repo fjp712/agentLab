@@ -1,8 +1,10 @@
 """One offline Harness² task with file-backed conversation evidence."""
 
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from harness2.core import tree
-from memory import remember, seeded_task, atomic_json
+from harness2.core.library import Library
+from harness2.core.schedule import run_task
 import difflib
 import json
 import re
@@ -170,11 +172,19 @@ class Editor(Proposer):
         return reply
 
 
+def write_report(path, report):
+    with NamedTemporaryFile(dir=path.parent, mode="w", delete=False) as f:
+        f.write(serial(report))
+    Path(f.name).replace(path)
+
+
 def run(root, target, skill, model, tasks, iteration):
     if not tasks:
         raise ValueError("No matching conversations")
     trial = digest(
-        serial(["one-task-v1", target, digest(skill), model, list(tasks), iteration])
+        serial(
+            ["one-task-native-v1", target, digest(skill), model, list(tasks), iteration]
+        )
     )
     folder = root / trial
     folder.mkdir(mode=0o700, exist_ok=True)
@@ -188,11 +198,34 @@ def run(root, target, skill, model, tasks, iteration):
         flush=True,
     )
     adapter = Conversations(folder, target, skill, model, tasks)
-    report = seeded_task(root, folder, adapter, Editor(adapter))
     key = adapter.tasks()[0]
+    library = Library(root / "native-library", target, adapter.substrate.surface())
+    before = library.entries()
+    result = run_task(
+        key,
+        1,
+        adapter=adapter,
+        prop=Editor(adapter),
+        runs_root=adapter.spec.runs_root,
+        library=library,
+        modes=("seq",),
+    )
+    output = folder / "report.json"
+    report = dict(
+        domain=target,
+        task=key,
+        status=result.status,
+        failed=result.status not in ("ok", "skipped"),
+        library_before=before,
+        library_after=library.entries(),
+    )
+    if result.status == "skipped" and output.exists():
+        saved = json.loads(output.read_text())
+        if not saved["failed"]:
+            report = saved
     report.update(base=digest(skill), simulation=True, sources=list(tasks))
     if report["failed"]:
-        atomic_json(folder / "report.json", report)
+        write_report(output, report)
         raise RuntimeError("Incomplete task; inspect private summary")
     summary = json.loads(
         (folder / "runs/sessions-cx-agg1" / key / "summary.json").read_text()
@@ -247,9 +280,7 @@ def run(root, target, skill, model, tasks, iteration):
             report["tokens"]["input_tokens"] + report["tokens"]["output_tokens"]
         )
         print("Tokens", report["tokens"])
-    atomic_json(folder / "report.json", report)
-    if not report["fallback"]:
-        remember(root, target, folder, adapter.tasks())
+    write_report(output, report)
     return folder
 
 

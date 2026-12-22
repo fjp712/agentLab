@@ -1,6 +1,6 @@
 # Agent Lab
 
-一个 Skill，一次 Harness² 任务，一份候选。将最近七个自然日内匹配的完整会话作为同一任务的材料。模型通过只读工具查阅原生工作目录，按需打开会话、历史经验、候选、执行轨迹和交付物。采用原生 Propose、Probe、Compose、Reflect，保留跨周经验。
+一个 Skill，一次 Harness² 任务，一份候选。将最近七个自然日内匹配的完整会话作为同一任务的材料。模型通过只读工具查阅原生工作目录，按需打开会话、历史经验、候选、执行轨迹和交付物。采用原生 Propose、Probe、Compose、Reflect，由 Harness² 原生 Library 按 Skill 管理经验，从空库开始，不迁移旧经验。
 
 ~~~sh
 ./agentlab --skill verify-implementation

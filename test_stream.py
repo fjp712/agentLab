@@ -41,6 +41,7 @@ class Stream(TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.calls = []
+        self.empty = False
 
         def fake(prompt, model, archive, trace):
             files = manifest(archive)
@@ -56,7 +57,9 @@ class Stream(TestCase):
                 answer="example",
                 changes=[dict(old="Report.", new="Check sources. Report.")],
                 notes="observed",
-                text="<experience>cue: task\nlesson: previous-lesson\nevidence: cited\nconfidence: provisional</experience>",
+                text="NO_ENTRY"
+                if self.empty
+                else "<experience>cue: task\nlesson: previous-lesson\nevidence: cited\nconfidence: provisional</experience>",
             ), dict(
                 usage=dict(input_tokens=123, cached_input_tokens=23, output_tokens=9)
             )
@@ -80,11 +83,32 @@ class Stream(TestCase):
         self.assertEqual(report["tokens"]["total"], 8 * 132)
         self.assertEqual(len(report["calls"]), 8)
         self.assertEqual(report["calls"]["base1"]["opened"], ["source/INDEX.md"])
+        (folder / "SKILL.md").unlink()
         self.assertEqual(run(self.root, "audit", SKILL, "m", tasks, "1"), folder)
+        self.assertIn("Check sources.", (folder / "SKILL.md").read_text())
+        self.assertEqual(json.loads((folder / "report.json").read_text()), report)
         self.assertEqual(len(self.calls), 8)
 
-    def test_cross_week_and_isolation(self):
-        run(self.root, "audit", SKILL, "m", samples("a"), "1")
+    def test_no_entry(self):
+        self.empty = True
+        folder = run(self.root, "audit", SKILL, "m", samples("a"), "1")
+        self.assertEqual(
+            json.loads((folder / "report.json").read_text())["library_after"], []
+        )
+        self.assertFalse(list(self.root.rglob("EXPERIENCE.md")))
+
+    def test_native_library_and_isolation(self):
+        old = self.root / "memory" / digest("audit") / "entries.json"
+        old.parent.mkdir(parents=True)
+        old.write_text("never import")
+        folder = run(self.root, "audit", SKILL, "m", samples("a"), "1")
+        self.assertFalse((folder / "prior.json").exists())
+        self.assertEqual(old.read_text(), "never import")
+        self.assertFalse(any("library/INDEX.md" in f for f in self.calls))
+        report = json.loads((folder / "report.json").read_text())
+        self.assertEqual(report["library_before"], [])
+        self.assertEqual(report["library_after"], [report["task"]])
+        self.assertTrue((self.root / "native-library/audit/INDEX.md").exists())
         self.calls.clear()
         run(self.root, "audit", SKILL, "m", samples("b"), "1")
         self.assertIn("library/INDEX.md", self.calls[1])

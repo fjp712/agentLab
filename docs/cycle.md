@@ -28,6 +28,10 @@ source/INDEX.md 列出每组会话路径，组内 index.md 指向具体请求、
 
 ## 版本与观察
 
-每轮目录有 base、sources、executions、editor、runs 和 library。最终输出为 SKILL.md 和对照本轮原版的 changes.diff。report.json 保存候选指纹、回退状态、阶段用量与读取文件路径。每个调用的 archive-access.jsonl 可追溯行范围、搜索命中数和图片编号。usage.json 的 input_tokens 已包含 cached_input_tokens，汇总总量时仅加 output_tokens。没有上报用量时不视为零。
+每轮目录有 base、sources、executions、editor 和 runs。最终输出为 SKILL.md 和对照本轮原版的 changes.diff。report.json 保存候选指纹、回退状态、阶段用量、读取文件路径和运行前后的原生经验条目 ID。每个调用的 archive-access.jsonl 可追溯行范围、搜索命中数和图片编号。usage.json 的 input_tokens 已包含 cached_input_tokens，汇总总量时仅加 output_tokens。没有上报用量时不视为零。
 
-同一私有根目录按 Skill 名称隔离跨周经验。快照 prior.json 通过原生 Library.add 加载历史候选与经验，跳过相同单任务指纹。旧多任务试验的每组经验仍可检索。用同一批材料观察经验复用时，数据存在重叠，不属于独立盲测。成功且未回退时，仅保存框架原生保留的经验。
+## 原生经验库
+
+直接向 run_task 传入 Harness² Library。目录为私有根目录下的 `native-library/<Skill 名称>/`。第一次使用时为空，编辑模型看不到 library 目录。框架在选中可用版本并生成包含 cue、lesson 和 evidence 的经验时写入 INDEX.md、harnesses 下的 EXPERIENCE.md 和对应版本。没有经验也可以导出候选。
+
+同名 Skill 后续任务直接使用此目录。旧实验的自定义经验数据只留作历史档案，不读取、不迁移。--from-stream 只提取原版和会话，不导入该实验的经验。--round 会重新运行，仍使用同一原生库。相同会话集合的任务 ID 相同，重复运行可能读到之前的经验或更新同一条目。复用已完成任务时框架可以从该任务结果恢复经验，报告保留原始运行统计。
