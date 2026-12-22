@@ -37,12 +37,13 @@ def sample_ids(split):
     return [key for key, item in CATALOG.items() if item["split"] == split]
 
 
-def inputs(ids):
-    return {key: ALL[key]["input"] for key in ids}
+def inputs(ids, catalog=None):
+    catalog = ALL if catalog is None else catalog
+    return {key: catalog[key]["input"] for key in ids}
 
 
-def grade(key, answer):
-    case = ALL[key]
+def grade(key, answer, catalog=None):
+    case = (ALL if catalog is None else catalog)[key]
     if not isinstance(answer, dict) or answer.get("verdict") not in (
         "ok",
         "missing",

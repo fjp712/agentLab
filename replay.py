@@ -34,16 +34,17 @@ def snapshot(path):
     return value
 
 
-def evaluate(skill, ids, model, call=invoke):
+def evaluate(skill, ids, model, call=invoke, *, observed=None):
     marker = secrets.token_hex(8)
-    if any(k in DISPLAY for k in ids):
-        if not all(k in DISPLAY for k in ids):
+    display = DISPLAY if observed is None else observed
+    if observed is not None or any(k in display for k in ids):
+        if not all(k in display for k in ids):
             raise ValueError("Mixed tasks")
         prompt = (
             """按技能副本对静态显示证据进行验收。禁止使用工具、网络和文件。
 给定变化量大小 magnitude，方向由向下箭头单独表达。只判断数值区域是否又带有负号。出现负号时判 mismatch，否则判 ok。仅返回 JSON，无 Markdown。
 格式 {"marker":"技能末尾校验码","results":{"行编号":{"verdict":"ok 或 mismatch","evidence":完整复制本行 detail 对象，保留空格及原始字符}}}。逐行回答。\n"""
-            + json.dumps(inputs(ids), ensure_ascii=False)
+            + json.dumps(inputs(ids, observed), ensure_ascii=False)
             + "\n技能副本\n"
             + skill
             + "\n校验码 "
@@ -71,7 +72,7 @@ allowed=false 时 detail 不得出现该键。仅返回 JSON 对象，无 Markdo
         results = response.get("results")
         if not isinstance(results, dict) or set(results) != set(ids):
             raise CallError("invalid_output")
-        statuses = {k: grade(k, results[k]) for k in ids}
+        statuses = {k: grade(k, results[k], observed) for k in ids}
     except CallError as exc:
         statuses = dict.fromkeys(ids, str(exc))
     return {"skill": digest(skill), "status": statuses, **meta}
