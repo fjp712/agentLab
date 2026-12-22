@@ -116,7 +116,14 @@ def install(path, folder, *, rollback=False):
     report = json.loads((folder / "report.json").read_text())
     if report["decision"] != "supported" or report["path"] != str(path):
         raise ValueError("No supported edit for this Skill")
-    if not rollback:
+    if not rollback and "parent" in report:
+        from isolation import confirmed
+
+        if not confirmed(
+            folder, report, (folder / "original.local.md").read_bytes().decode()
+        ):
+            raise ValueError("Missing isolated or merged evidence")
+    elif not rollback:
         reflection = report["reflection"]
         if not supported(reflection["chosen"], reflection["rows"], path.parent.name):
             raise ValueError("No positive evidence for this candidate")
@@ -212,6 +219,14 @@ def weekly(root, path, model, items, *, apply=True, iteration="1"):
         or "no attribution",
     )
     print("Report", folder / "report.json")
+    if report["edits"] and "confounded" in verdicts(
+        reflection["chosen"], reflection["rows"], target
+    ):
+        from isolation import isolate
+
+        folder, report = isolate(folder, report, raw, model, training)
+        print("Comparisons", report["scores"])
+        print("Report", folder / "report.json")
     if apply and report["decision"] == "supported":
         if (folder / "rolled_back.json").exists():
             raise ValueError("Already rolled back, use a fresh round")
