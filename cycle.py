@@ -1,19 +1,11 @@
-"""One entry point for private discovery, routing and offline/online experiments."""
+"""Manual seven-day optimization and rollback."""
 
 import argparse
-import json
 import os
 import re
 
 from pathlib import Path
-from history import scan, fingerprint
-from cases import contract, certify, freeze, split, state, serial
-from strata import desktop
-from native import trial
-from local import collect, cluster, export_summary, ExportBlocked
-
-from replay import digest, experiment, write
-import jev
+from history import scan
 
 
 def private(path):
@@ -26,267 +18,68 @@ def private(path):
     return root
 
 
-def prepare(root, items, target, role=None, *, external=False, cfg=None):
-    version = role["version"] if role else "discovery"
-    index = {}
-    rejected = {}
-    for item in items:
-        name = item["id"] + ".json"
-        path = root / "local" / "drafts" / version / name
-        if not path.exists():
-            continue
-        row = json.loads(path.read_text())
-        if row["id"] != item["id"] or row["source"] != item["source"]:
-            raise ValueError("source mismatch")
-        if not row.get("summary"):
-            continue
-        if external:
-            copy = private(root / "exports" / version) / name
-            binding = digest(serial(row))
-            try:
-                saved = json.loads(copy.read_text()) if copy.exists() else {}
-                if saved.get("binding") != binding:
-                    if cfg is None:
-                        rejected[item["id"]] = "needs export preparation"
-                        continue
-                    saved = dict(
-                        binding=binding, summary=export_summary(cfg, item, row)
-                    )
-                    write(copy, saved)
-                row = dict(row, summary=saved["summary"])
-                summary = state(row, item)
-            except ExportBlocked as exc:
-                rejected[item["id"]] = dict(field=exc.field, reason=exc.reason)
-                continue
-            except (
-                ValueError,
-                KeyError,
-                TypeError,
-                RuntimeError,
-                OSError,
-                AttributeError,
-                IndexError,
-            ) as exc:
-                rejected[item["id"]] = type(exc).__name__
-                continue
-        else:
-            summary = serial(row["summary"])
-        index[item["id"]] = (row, item, summary)
-    outgoing = sorted(set(s for _, _, s in index.values()))
-    folder = root if external else root / "local"
-    if external:
-        write(folder / "export-blocked.json", rejected)
-    write(folder / "preview.json", [json.loads(s) for s in outgoing])
-    return index, digest(serial([target, outgoing]))
-
-
-def cluster_index(root, index, cfg):
-    patterns = sorted({row["summary"]["pattern"] for row, _, _ in index.values()})
-    path = root / "clusters.json"
-    groups = json.loads(path.read_text()) if path.exists() else []
-    if sorted(p for group in groups for p in group) != patterns:
-        if cfg is None:
-            raise ValueError("Build local clusters first")
-        groups = cluster(cfg, patterns)
-        write(path, groups)
-    return {p: fingerprint(serial(sorted(group))) for group in groups for p in group}
-
-
-def route(root, index):
-    folder = private(root / "routes")
-    decisions = []
-    for row, _, summary in index.values():
-        path = folder / (fingerprint(summary) + ".json")
-        if not path.exists():
-            write(path, jev.predict(summary, jev.token()))
-        raw = json.loads(path.read_text())
-        decision = jev.parse(
-            dict(model=raw["model"], answers=dict(route=dict(raw, type="choice")))
-        )
-        decisions.append(dict(id=row["id"], route=decision))
-    write(root / "classifications.json", decisions)
-
-
-def run(root, cases, skill, model, target, iteration="1"):
-    registry = root / ("partitions-" + fingerprint(target) + ".json")
-    locks = json.loads(registry.read_text()) if registry.exists() else {}
-    suite = split(cases, locks)
-    write(registry, locks)
-    print("Independent partitions", {k: len(v) for k, v in suite.items()})
-    if not any(suite.values()):
-        # Diagnostic only. Never train or claim improvement on unknown outcomes.
-        suite = {
-            "diagnostic": list(
-                {
-                    serial(c["input"]): dict(c, expected=None, status="review")
-                    for c in cases
-                }.values()
-            )
-        }
-    # Cluster descriptions and model probabilities are not part of a replay task.
-    identity = digest(
-        serial(
-            [
-                "blind-v2",
-                iteration,
-                target,
-                {
-                    k: [
-                        (
-                            c["id"],
-                            c["input"],
-                            c["expected"],
-                            c.get("review_rule"),
-                            c.get("lines"),
-                            c["topic"],
-                        )
-                        for c in v
-                    ]
-                    for k, v in suite.items()
-                },
-                digest(skill),
-                model,
-            ]
-        )
-    )
-    folder = root / identity
-    if (folder / "report.json").is_file():
-        return json.loads((folder / "report.json").read_text())
-    if folder.exists():
-        raise RuntimeError("Incomplete run; inspect before retrying")
-    return experiment(folder, suite, skill, model)
+def resolve_skill(value):
+    path = Path(value).expanduser()
+    if len(path.parts) == 1 and not path.is_absolute():
+        if not re.fullmatch("[a-zA-Z0-9_-]+", value):
+            raise ValueError("Invalid Skill name")
+        choices = [
+            Path.home() / base / "skills" / value / "SKILL.md"
+            for base in (".codex", ".agents")
+        ]
+        matches = {p.resolve() for p in choices if p.is_file()}
+        if len(matches) != 1:
+            raise ValueError("Supply an unambiguous SKILL.md path")
+        path = matches.pop()
+    if path.is_dir():
+        path = path / "SKILL.md"
+    if path.name != "SKILL.md" or not path.is_file() or path.is_symlink():
+        raise ValueError("Expected an installed SKILL.md")
+    return path.resolve()
 
 
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--root", type=Path, required=True)
-    parser.add_argument(
-        "--session",
-        action="append",
-        default=[],
-        help="Exact rollout file within the authorized window, regardless of skill reference",
+    from weekly import weekly, install
+
+    parser = argparse.ArgumentParser(
+        description="One joint 7-day simulation. Back up and update the installed Skill only on affirmative Harness² evidence."
     )
-    parser.add_argument("--target", required=True, help="Skill folder name")
-    parser.add_argument("--exclude", action="append", default=[])
-    parser.add_argument("--days", type=int, default=7)
-    parser.add_argument("--limit", type=int, default=10)
-    parser.add_argument("--desktop", nargs="?", const="app-1", metavar="PROFILE")
+    parser.add_argument(
+        "--root",
+        type=Path,
+        default=Path.home() / "Library/Application Support/AgentLab/weekly",
+    )
+    parser.add_argument("--skill", required=True, help="Skill name or SKILL.md path")
+    parser.add_argument("--model", default="gpt-6.3-astra")
     parser.add_argument("--round", default="1")
-    parser.add_argument("--summary-only", action="store_true")
-    parser.add_argument(
-        "--jev", action="store_true", help="Optional anonymous classification only"
+    parser.add_argument("--exclude", action="append", default=[])
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--preview", action="store_true", help="Simulate without installing"
     )
-    parser.add_argument("--task", help="Select a local task ID")
-    parser.add_argument(
-        "--evaluate", help="Evaluate an existing candidate without refitting"
-    )
-    parser.add_argument("--skill", type=Path, help="Local Skill copy")
-    parser.add_argument("--model")
+    mode.add_argument("--rollback", metavar="TRIAL")
     args = parser.parse_args()
     os.umask(0o077)
     root = private(args.root)
-    if args.model and not args.skill:
-        parser.error("Provide a Skill copy with --model")
-    if (args.task or args.evaluate) and not args.model:
-        parser.error("Supply --model for optimization or evaluation")
-    if args.jev and (not args.desktop or args.model):
-        parser.error("Use --jev with --desktop separately from Codex")
-    if len(set(filter(None, args.exclude + [os.getenv("CODEX_THREAD_ID")]))) < 2:
-        parser.error("Explicitly exclude the source session")
-    rows = list(
-        scan(
-            Path.home() / ".codex/sessions",
-            args.exclude + [os.getenv("CODEX_THREAD_ID")],
-            args.days,
+    path = resolve_skill(args.skill)
+    if args.rollback:
+        if not re.fullmatch("[a-f0-9]{64}", args.rollback):
+            parser.error("Invalid trial identifier")
+        print(install(path, root / args.rollback, rollback=True))
+        return
+    exclusions = root / "excluded-threads.txt"
+    saved = exclusions.read_text().split() if exclusions.is_file() else []
+    excluded = set(filter(None, saved + args.exclude + [os.getenv("CODEX_THREAD_ID")]))
+    if not excluded:
+        parser.error(
+            "Supply --exclude THREAD or use excluded-threads.txt in the private run directory"
+        )
+    items = scan(Path.home() / ".codex/sessions", excluded, 7)
+    print(
+        weekly(
+            root, path, args.model, items, apply=not args.preview, iteration=args.round
         )
     )
-    selected = {fingerprint(Path(s).name) for s in args.session}
-    if selected - {r["source"] for r in rows}:
-        parser.error("No matching permitted session")
-    eligible = [
-        r
-        for r in rows
-        if r["answer"]
-        and r["request"]
-        and (r["source"] in selected if selected else args.target in r["skills"])
-    ]
-    eligible.sort(key=lambda r: not r.get("next_line"))
-    write(
-        root / "boundaries.json",
-        [
-            dict(
-                id=r["id"],
-                source=r["source"],
-                line=r["line"],
-                state="interrupted"
-                if r["interrupted"]
-                else "final"
-                if r["answer"] and r["request"]
-                else "history_missing",
-                gaps=r["gaps"],
-            )
-            for r in rows
-            if r["source"] in selected or (not selected and args.target in r["skills"])
-        ],
-    )
-    print("Scanned", len(rows), "selected turns with answers", len(eligible))
-    skill = args.skill.read_text() if args.skill else ""
-    if skill and not re.search(
-        r"(?m)^name: *" + re.escape(args.target) + r" *$", skill
-    ):
-        parser.error("Skill does not match target")
-    if args.model and not args.evaluate:
-        print(
-            trial(
-                root, eligible, skill, args.model, args.target, args.round, args.task
-            )["outcome"]
-        )
-        return
-    role = contract(args.target, skill) if skill else None
-    folder = local = private(root / "local")
-    if role:
-        write(folder / ("role-" + role["version"] + ".json"), role)
-    cfg = desktop(args.desktop, local) if args.desktop else None
-    if cfg:
-        cfg["evidence"] = not args.summary_only
-        collect(
-            eligible,
-            cfg,
-            local / "drafts" / (role["version"] if role else "discovery"),
-            args.limit,
-            role,
-        )
-    index, _ = prepare(root, eligible, args.target, role, external=args.jev, cfg=cfg)
-    if args.jev:
-        route(root, index)
-        return
-    topics = cluster_index(folder, index, cfg)
-    previews = []
-    if role:
-        for row, item, _ in index.values():
-            case = freeze(row, item, role)
-            review = folder / "reviews" / role["version"] / (case["id"] + ".json")
-            if review.exists():
-                case = certify(
-                    case, item, json.loads(review.read_text()), external=False
-                )
-            case["topic"] = topics[case["pattern"]]
-            previews.append(case)
-        write(folder / "review-preview.json", previews)
-    print("Local drafts", len(index), "groups", len(set(topics.values())))
-    if args.evaluate:
-        print(
-            trial(
-                root,
-                eligible,
-                skill,
-                args.model,
-                args.target,
-                args.round,
-                evaluate=args.evaluate,
-                reviews=previews,
-            )["outcome"]
-        )
 
 
 if __name__ == "__main__":

@@ -188,38 +188,6 @@ class TestBlind(unittest.TestCase):
             )
         )
 
-    def test_evidence_and_frozen_prompt(self):
-        from local import summarize
-
-        item = dict(
-            request="task",
-            answer="LATER",
-            next_message="another",
-            evidence=[
-                dict(line=3, text="FIRST" + "x " * 1200 + "TAIL", status="ok"),
-                dict(line=4, text="unrelated", status="failed"),
-            ],
-        )
-        calls = []
-
-        def fake(config, prompt):
-            calls.append(prompt)
-            if len(calls) == 1:
-                return dict(goal="prefix")
-            if len(calls) == 2:
-                return dict(need=[3])
-            if "fact" in prompt:
-                return dict(fact="observation")
-            return dict(goal="leaked")
-
-        with patch("local.chat", fake):
-            result = summarize(item, {})
-        self.assertNotIn("LATER", calls[0])
-        self.assertNotIn("unrelated", "".join(calls))
-        self.assertIn("TAIL", "".join(calls))
-        self.assertEqual(result["selected"], [3])
-        self.assertEqual(result["goal"], "prefix")
-
     def test_partial_suite_never_opens_holdout(self):
         with tempfile.TemporaryDirectory() as tmp, patch("replay.run_batch") as call:
             result = experiment(
@@ -234,49 +202,3 @@ class TestBlind(unittest.TestCase):
         new = dict(sample(2), source="new", topic="new", pattern="different", id="new")
         new["input"]["goal"] += "。"
         self.assertEqual(split([new], locks)["holdout"], [new])
-
-    def test_failed_lookup_is_not_missing_history(self):
-        from local import summarize
-
-        item = dict(
-            request="task",
-            answer="final",
-            evidence=[dict(line=3, text="tokens truncated", status="ok")],
-        )
-        with patch("local.chat", side_effect=[dict(goal="prefix"), dict(need=[3])]):
-            result = summarize(item, {})
-        self.assertEqual(result["gap"], "collection_omission")
-        self.assertEqual(result["selected"], [])
-
-    def test_proposed_rubric_is_not_an_independent_label(self):
-        from local import propose_rubric
-
-        role = contract("audit", SKILL)
-        proposal = dict(
-            lines=[4], facts="Short shipment", criterion="Report the difference"
-        )
-        with patch("local.chat", return_value=proposal):
-            self.assertIsNone(
-                propose_rubric({}, dict(goal="check"), role, {2: ["unknown"]})
-            )
-            self.assertEqual(
-                propose_rubric({}, dict(goal="check"), role, {4: ["one missing"]}),
-                proposal,
-            )
-        case = freeze(
-            dict(
-                id="a",
-                source="s",
-                proposal=proposal,
-                summary=dict(
-                    goal="check",
-                    action="reported",
-                    feedback="未知",
-                    criterion="count",
-                    pattern="quantity",
-                ),
-            ),
-            dict(line=1),
-            role,
-        )
-        self.assertIsNone(case["expected"])

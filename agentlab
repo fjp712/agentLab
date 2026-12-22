@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+repo=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+exec uv run --no-project --python 3.12 --with-requirements "$repo/requirements.txt" python "$repo/cycle.py" "$@"

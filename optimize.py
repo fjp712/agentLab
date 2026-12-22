@@ -101,7 +101,7 @@ class Conversation(DemoAdapter):
         return "conversation"
 
     def task_prompt(self, task_id):
-        return "Improve this Skill for the historical request. Compare concrete observations and fresh responses. Do not assume historical claims were verified."
+        return "Improve this Skill for the historical request. Compare concrete observations and fresh responses. Only the editors see historical outcomes. The simulated answers see requests and Skill only. Do not penalize them for not knowing hidden outcomes or declining real operations. Do not assume historical claims were verified."
 
     def validate_tree(self, harness):
         if harness[self.asset] not in (self.skill, *self.proposals):
@@ -112,9 +112,30 @@ class Conversation(DemoAdapter):
         folder.mkdir(parents=True)
         skill = ((harness_dir or self.base_harness()) / self.asset).read_text()
         responses = []
-        for c in self.training:
+        if len(self.training) == 1:
+            c = self.training[0]
             text, meta = answer(skill, c, self.model)
             responses.append(dict(task=c["prefix"], response=project(text), usage=meta))
+        else:
+            requests = {str(i): c["prefix"] for i, c in enumerate(self.training)}
+            data, meta = invoke(
+                '这是一组独立历史任务。逐项按同一技能生成简明回答，不混用事实。不执行任何业务操作，不使用工具，不假装已经操作。仅返回 JSON {"answers":{"0":"回答",...}}，每个编号恰好一次。'
+                + serial(dict(skill=skill, requests=requests)),
+                self.model,
+            )
+            values = data["answers"]
+            if values.keys() != requests.keys() or not all(
+                isinstance(x, str) and x.strip() for x in values.values()
+            ):
+                raise ValueError("Incomplete simulated batch")
+            for k, task in requests.items():
+                responses.append(
+                    dict(
+                        task=task,
+                        response=project(values[k]),
+                        usage=meta if k == "0" else {},
+                    )
+                )
         write(folder / "usage.json", [r.pop("usage") for r in responses])
         (folder / "answer.txt").write_text(serial([r["response"] for r in responses]))
         (folder / "trajectory.md").write_text(serial(responses))
@@ -137,9 +158,9 @@ class NativeEditor(Proposer):
         }
         reflection = label.startswith("experience.")
         protocol = (
-            'Return JSON {"text":"the complete requested edits and experience markup or NO_ENTRY"}'
+            'Return JSON {"text":"the requested <edits> rows then <experience> or NO_ENTRY"}. Always include the <edits> rows, even for NO_ENTRY. Use the five named fields exactly, one field per line. Name SKILL.md and evaluate the final c1 separately with its own candidates: c1 row. Use helped only with a concrete improvement attributable to this edit, otherwise use hurt, confounded or no observed effect.'
             if reflection
-            else 'Return JSON {"notes":"reason","edits":[{"op":"after","match":"exact unique body line","text":"new plain text"}]}. Apply edits to the original SKILL.md only. op is before, after, replace or delete. For new sections prefer {"op":"append","text":"..."} without match. Use concise Chinese prose without backticks, markup, commands or URLs. Empty edits retain the original. Never touch omitted parts or front matter. Use the language of the Skill. No code, images or secrets.'
+            else 'Return JSON {"notes":"reason","edits":[{"op":"after","match":"exact unique body line","text":"new plain text"}]}. Apply edits to the original SKILL.md only. op is before, after, replace or delete. For new sections prefer {"op":"append","text":"..."} without match. Use concise Chinese prose without backticks, markup, commands or URLs. Preserve safeguards, original purpose, approval boundaries and access restrictions. No task-specific identifiers. Empty edits retain the original. Never touch omitted parts or front matter. Use the language of the Skill. No code, images or secrets.'
         )
         prompt = (
             str(mission)
@@ -217,6 +238,15 @@ def optimize(root, skill, model, training):
     write(
         root / "reflection.json",
         dict(
+            chosen=chosen["chosen_label"],
+            rows=next(
+                (
+                    p.read_text()
+                    for p in (root / "runs").rglob("edits.md")
+                    if p.parent.name == "seq1"
+                ),
+                "",
+            ),
             prior=prior,
             retained=bool(chosen.get("experience")),
             entries=len(library.entries()),

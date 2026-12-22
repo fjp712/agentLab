@@ -6,11 +6,12 @@ import subprocess
 from unittest.mock import patch
 from datetime import date
 from cases import reviewed, serial, split
-from cycle import private, run
+from cycle import private
+from replay import diagnostic_run as run
 from history import scan, fingerprint
-from local import cluster
+
 from reconstruct import inspect_revision, git
-from strata import desktop
+
 from test_cycle import sample
 
 
@@ -108,56 +109,6 @@ class Pipeline(unittest.TestCase):
             with self.assertRaises(ValueError):
                 private(repo / "bad")
 
-    def test_clusters(self):
-        with patch("local.chat", return_value=dict(groups=[[1, 0]])):
-            self.assertEqual(cluster({}, ["甲", "乙"]), [["乙", "甲"]])
-        with patch("local.chat", return_value=dict(groups=[[0, 0]])):
-            with self.assertRaises(ValueError):
-                cluster({}, ["甲", "乙"])
-
-    def test_desktop_only(self):
-        with tempfile.TemporaryDirectory() as name:
-            root = Path(name).resolve()
-            profile = root / ".strata/data/native-instances/live.json"
-            profile.parent.mkdir(parents=True)
-            profile.write_text(
-                json.dumps(
-                    dict(
-                        model_name="local",
-                        host="127.0.0.1",
-                        port=12345,
-                        api_key="test-key",
-                    )
-                )
-            )
-            profile.chmod(0o600)
-            with (
-                patch("strata.Path.home", return_value=root),
-                patch(
-                    "strata.subprocess.check_output",
-                    return_value=json.dumps(
-                        dict(profile=dict(source_config=str(profile)))
-                    ),
-                ),
-            ):
-                cfg = desktop("app-1", root)
-                self.assertEqual(cfg["port"], 12345)
-                from local import chat
-
-                with patch("local.http.client.HTTPConnection") as conn:
-                    response = conn.return_value.getresponse.return_value
-                    response.status = 200
-                    response.read.return_value = (
-                        b'{"choices":[{"message":{"content":"{}"}}]}'
-                    )
-                    chat(cfg, "private prompt")
-                    audit = cfg["audit"].read_text()
-                    self.assertNotIn("test-key", audit)
-                    self.assertNotIn("private prompt", audit)
-                profile.unlink()
-                with self.assertRaises(SystemExit):
-                    desktop("app-1", root)
-
     def test_linked_commit_only(self):
         from history import turns
 
@@ -195,43 +146,9 @@ class Pipeline(unittest.TestCase):
 
     def test_ambiguous_labels_cannot_score(self):
         rows = [sample(0), dict(sample(0), expected="ok", id="another")]
-        with tempfile.TemporaryDirectory() as tmp, patch("cycle.experiment") as exp:
+        with tempfile.TemporaryDirectory() as tmp, patch("replay.experiment") as exp:
             run(Path(tmp), rows, "skill", "model", "asset")
             self.assertIsNone(exp.call_args.args[1]["diagnostic"][0]["expected"])
-
-    def test_routing_payload(self):
-        import jev
-        from cases import state
-
-        row = dict(
-            summary=dict(
-                goal="提供建议",
-                action="提出措施",
-                feedback="附加限制",
-                criterion="符合约束",
-                pattern="约束缺失",
-            ),
-            relation="extension",
-            private="not-for-export",
-        )
-        item = dict(request="request", answer="actual", feedback="response")
-        body = jev.payload(state(row, item))
-        self.assertNotIn("not-for-export", json.dumps(body))
-        self.assertNotIn("actual", body["state"])
-        with self.assertRaises(ValueError):
-            jev.parse(
-                dict(
-                    model="jev-test",
-                    answers=dict(
-                        route=dict(
-                            type="choice",
-                            choice="unknown",
-                            probabilities={},
-                            confidence=1,
-                        )
-                    ),
-                )
-            )
 
     def test_bad_output_and_no_regression(self):
         from replay import grade, compare

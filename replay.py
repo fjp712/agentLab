@@ -258,3 +258,56 @@ def experiment(root, suite, skill, model, *, previous=None):
     finally:
         if (root / "events.jsonl").exists():
             write(root / "issues.json", ingest(root, catalog))
+
+
+def diagnostic_run(root, cases, skill, model, target, iteration="1"):
+    from history import fingerprint
+    from cases import split
+
+    registry = root / ("partitions-" + fingerprint(target) + ".json")
+    locks = json.loads(registry.read_text()) if registry.exists() else {}
+    suite = split(cases, locks)
+    write(registry, locks)
+    print("Independent partitions", {k: len(v) for k, v in suite.items()})
+    if not any(suite.values()):
+        # Diagnostic only. Never train or claim improvement on unknown outcomes.
+        suite = {
+            "diagnostic": list(
+                {
+                    serial(c["input"]): dict(c, expected=None, status="review")
+                    for c in cases
+                }.values()
+            )
+        }
+    # Cluster descriptions and model probabilities are not part of a replay task.
+    identity = digest(
+        serial(
+            [
+                "blind-v2",
+                iteration,
+                target,
+                {
+                    k: [
+                        (
+                            c["id"],
+                            c["input"],
+                            c["expected"],
+                            c.get("review_rule"),
+                            c.get("lines"),
+                            c["topic"],
+                        )
+                        for c in v
+                    ]
+                    for k, v in suite.items()
+                },
+                digest(skill),
+                model,
+            ]
+        )
+    )
+    folder = root / identity
+    if (folder / "report.json").is_file():
+        return json.loads((folder / "report.json").read_text())
+    if folder.exists():
+        raise RuntimeError("Incomplete run; inspect before retrying")
+    return experiment(folder, suite, skill, model)
