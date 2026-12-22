@@ -5,7 +5,8 @@ import os
 import re
 
 from pathlib import Path
-from history import scan
+from conversations import collect, digest
+import json
 
 
 def private(path):
@@ -39,10 +40,10 @@ def resolve_skill(value):
 
 
 def main():
-    from weekly import weekly, install
+    from stream import run
 
     parser = argparse.ArgumentParser(
-        description="One joint 7-day simulation. Back up and update the installed Skill only on affirmative Harness² evidence."
+        description="Run a seven-day offline Harness² task stream without changing installed Skills."
     )
     parser.add_argument(
         "--root",
@@ -54,18 +55,25 @@ def main():
     parser.add_argument("--round", default="1")
     parser.add_argument("--exclude", action="append", default=[])
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument(
-        "--preview", action="store_true", help="Simulate without installing"
+    parser.add_argument(
+        "--preview",
+        action="store_true",
+        help="Compatibility option. Stream runs never install.",
     )
+    mode.add_argument("--baseline-backup", metavar="TRIAL")
     mode.add_argument("--rollback", metavar="TRIAL")
     args = parser.parse_args()
     os.umask(0o077)
     root = private(args.root)
     path = resolve_skill(args.skill)
+    if args.rollback and args.preview:
+        parser.error("Cannot roll back in preview")
     if args.rollback:
         if not re.fullmatch("[a-f0-9]{64}", args.rollback):
             parser.error("Invalid trial identifier")
-        print(install(path, root / args.rollback, rollback=True))
+        from rollback import rollback
+
+        print(rollback(path, root / args.rollback))
         return
     exclusions = root / "excluded-threads.txt"
     saved = exclusions.read_text().split() if exclusions.is_file() else []
@@ -74,12 +82,17 @@ def main():
         parser.error(
             "Supply --exclude THREAD or use excluded-threads.txt in the private run directory"
         )
-    items = scan(Path.home() / ".codex/sessions", excluded, 7)
-    print(
-        weekly(
-            root, path, args.model, items, apply=not args.preview, iteration=args.round
-        )
-    )
+    skill = path.read_bytes().decode()
+    if args.baseline_backup:
+        if not re.fullmatch("[a-f0-9]{64}", args.baseline_backup):
+            parser.error("Invalid backup trial")
+        folder = root / args.baseline_backup
+        report = json.loads((folder / "report.json").read_text())
+        skill = (folder / "backup.md").read_bytes().decode()
+        if report["path"] != str(path) or report["base"] != digest(skill):
+            parser.error("Backup mismatch")
+    tasks = dict(collect(Path.home() / ".codex/sessions", excluded, path.parent.name))
+    print(run(root, path.parent.name, skill, args.model, tasks, args.round))
 
 
 if __name__ == "__main__":

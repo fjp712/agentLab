@@ -1,6 +1,7 @@
 """One stateless call per batch. No workspace mounted in the prompt."""
 
 import json
+import sys
 import subprocess
 import tempfile
 import time
@@ -11,7 +12,7 @@ class CallError(RuntimeError):
     pass
 
 
-def invoke(prompt, model, timeout=180):
+def invoke(prompt, model, timeout=600, *, archive=None, trace=None):
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp) / "out"
         cmd = [
@@ -40,6 +41,18 @@ def invoke(prompt, model, timeout=180):
             "unified_exec",
         ):
             cmd.extend(["--disable", feature])
+        if archive is not None:
+            args = [
+                str(Path(__file__).with_name("archive_reader.py").resolve()),
+                str(archive.resolve()),
+                str(trace.resolve()),
+            ]
+            cmd.extend(
+                [
+                    "-c",
+                    f"mcp_servers.archive={{command={json.dumps(sys.executable)},args={json.dumps(args)},required=true}}",
+                ]
+            )
         start = time.monotonic()
         try:
             result = subprocess.run(
@@ -61,9 +74,12 @@ def invoke(prompt, model, timeout=180):
             except ValueError:
                 continue
             item = event.get("item", {})
+            if item.get("type") == "mcp_tool_call" and (
+                archive is None or item.get("server") != "archive"
+            ):
+                raise CallError("tool_use")
             if item.get("type") in {
                 "command_execution",
-                "mcp_tool_call",
                 "web_search",
                 "file_change",
                 "collab_tool_call",

@@ -1,41 +1,26 @@
-# 手动运行与回滚
+# 手动运行
 
-在 agentLab 仓库根目录运行。需要 uv、已登录的 Codex CLI 和可用的模型。启动器使用 Python 3.12 及 requirements.txt 锁定的 Harness²。可在已有依赖环境中改用 python cycle.py。
+需要 uv 和已登录的 Codex CLI。启动器使用 Python 3.12 和 requirements.txt 锁定的 Harness²。默认在 ~/.codex/skills 和 ~/.agents/skills 查找技能。重名时传入 SKILL.md 完整路径。
 
 ~~~sh
-./agentlab --skill verify-implementation
-./agentlab --skill verify-implementation --preview
-./agentlab --skill verify-implementation --rollback "$TRIAL"
+./agentlab --skill verify-implementation --exclude "$CURRENT_THREAD" --exclude "$SOURCE_THREAD"
+./agentlab --skill verify-implementation --baseline-backup "$TRIAL"
 ~~~
 
-三条命令分别用于执行、只预览和回滚，按需选择。默认查找 ~/.codex/skills 和 ~/.agents/skills。遇到同名冲突时指定 SKILL.md 的完整路径。--model 可更换模型。只有手动触发，没有定时任务。
+运行前配置排除项。程序合并可重复的 --exclude、环境变量 CODEX_THREAD_ID 和私有目录下每行一个线程 ID 的 excluded-threads.txt。至少需要一个排除项。默认私有目录是 ~/Library/Application Support/AgentLab/weekly，可用 --root 指定 Git 外的仅本人可读写目录。
 
-## 范围与输入
+第一条命令从已安装文件读取基线。第二条从旧版试验的 backup.md 读取基线，核对路径和内容指纹，仅供这次实验使用。--model 选择模型。--round 指定新实验编号。相同输入默认复用已完成的任务，--preview 保留兼容性，所有优化命令均只生成候选。需要恢复旧版试验安装的文件时，单独使用 --rollback "$TRIAL"，仅在当前版本和原始备份都匹配时执行。
 
-默认目录为 ~/Library/Application Support/AgentLab/weekly，可用 --root 更改为 Git 外的本机私有目录。使用 excluded-threads.txt 每行设置一个要排除的线程 ID，或传入可重复的 --exclude。自动排除 CODEX_THREAD_ID。至少需要一个排除项。
+## 会话与模型
 
-按本机日期选取今天及前六天创建的 rollout 文件。同时检查 sessions 和 archived_sessions，按文件名去重。匹配工具参数中的技能路径、用户请求、进度和最终回答中的独立技能名。命中仅代表相关，不能证明实际调用。每个片段保留来源指纹、日期和行号。复制的相同观察去重。相同过滤后请求只试答一次。中断和不完整片段供分析，不能作为成功或失败依据。相邻消息只有明确提及目标时才记作未确认线索。
+按本机当天及前六天创建的 Codex rollout 文件筛选，包含 sessions 和 archived_sessions。只有在窗口内的线程参与归组。排除自动审批线程、指定线程及可追溯到指定线程的派生分支。用户或助手明确提及技能、委派消息提及技能、工具调用引用技能路径均可命中。自动注入的通用技能目录和项目规则不单独触发匹配。命中只表示有关联。
 
-历史只读。输入包含过滤后的任务、技能、进度、最终回答和工具结果状态，不传原始工具正文和截图。程序自动过滤常见凭据、代码和图片，文本规则存在误删和漏检风险。Codex CLI 在临时空目录以只读、关闭工具的模式生成模拟回答，不重放历史命令。每个版本的试答只看到技能与请求。编辑、组合和反思可看历史观察和试答结果。无需另行标注、分组或准备独立验证集。超出模型容量或调用失败时不安装，不丢掉部分任务强行发布。
+一个主会话连同窗口内关联的子线程构成一个框架任务。保留消息、时间、线程、行号、委派、工具调用与输出、进度、交付、反馈、中断和压缩记录。重复请求保留。排除内部推理和用量遥测。不会从历史记录指向的路径重新读取业务文件。
 
-## 决策与恢复
+模型收到 Skill、用户与委派索引、技能引用位置和本任务的只读资料接口。长消息可分段连续读取，嵌入图片可按编号查看。上下文只在本机组装，原文按索引和实际读取请求交给 Codex CLI 的外部模型，不做脱敏。完整可读不代表模型逐条读过。archive-access.jsonl 保存查阅动作与范围。不要将原始记录、候选、经验或运行目录加入 Git。
 
-一次试验联合处理所有请求。典型过程为基线回答、两次提议、两组试答、一次组合、一次组合版回答、一次反思。无效提议可能重试。命令会产生模型用量。
+## 实验
 
-当前锁定版本的 Harness² 对编辑给出文字判断。只有明确归属于最终组合版 SKILL.md 的记录包含改动、观察依据，且均为 helped 时才支持替换。其他版本的好评、候选被选中或经验被收录，都不足以单独触发替换。若最终候选出现 `confounded`，自动进入下述复评流程。其余未获支持的情况保留原版。评价限于模拟回答，不代表业务成功率。
+按会话顺序调用 Harness² run_domain，使用 seq、k=1。每个任务从共同基线开始，先模拟交付，再由框架提出通用和领域候选、分别试用、组合、执行组合版和反思。可编辑范围为目标 SKILL.md。回答和编辑调用均在临时目录中进行，关闭 shell、网页搜索、应用及多智能体，只提供本次归档的只读工具。没有真实业务操作。历史交付对模型可见，结果不能作为盲测准确率或真实业务收益。
 
-### 自动拆分复评
-
-AgentLab 按最终候选的结构化编辑操作逐项拆分。每项都从同一个原版开始，单独无法应用的改动标为 incompatible。每项并行跑三轮，轮内由两个独立的 Codex CLI 调用分别生成原版与单项版的回答，再由 Harness² 的 reflect_adoption 通过 Codex CLI 评价差异。c1 是固定受评对象，未预设它更好。三轮之间不共享回答或判断。
-
-### 跨轮汇总
-
-三轮完成后，程序核对原版、候选版、请求顺序、执行记录和回答。Harness² 一次读取三组配对回答，按轮次和请求位置判断改善是否反复出现、有没有例外或退化。汇总时不展示先前的判定，保留逐轮原始记录供复核。复用同一批请求只能说明模拟回答的稳定性，不能当作更多独立业务样本。
-
-每轮和汇总均以目标技能的 c1 记录为准。三轮判断齐全、三轮均无 hurt、汇总为 helped 才入选。即使三轮都是 confounded，汇总也可依据重复出现的证据判为 helped。按原顺序合并入选项，即使只剩一项也重新与原版对照三轮并汇总。两阶段条件一致。没有入选项、合并冲突或复测不通过均保留原版。
-
-每项新对照使用 9 次调用，汇总另用 1 次。已有三轮完整记录时只补汇总。有入选项时合并复测和汇总再增加 10 次。终端打印 Summary trial 编号，回滚汇总安装的版本请用这个编号。其 report.json 通过 parent 指向初始试验，source 指向逐轮记录。selected 为从零开始的操作下标，scores 保存逐轮结果，summaries 保存跨轮判断，edit-1 为第一项，merged 为合并版。逐轮目录保存 result.json 和执行记录，汇总目录按输入指纹保存 summary.json 和框架依据。安装前重新核对原始对照及汇总判断。
-
-终端打印 Trial 编号。目录下的 sources.json 记录覆盖范围，reflection.json 保存判断行，report.json 保存决策。original.local.md 和 candidate.local.md 是完整本机副本，可能包含凭据，不要提交或外传。替换前校验源文件未变，写入并核对 backup.md，随后原子替换并校验。回滚需要指定实际安装时的试验编号和同一个技能，仅当文件仍为该候选时可回滚。回滚前另存 before-rollback.md。
-
-相同输入和轮次复用已完成的报告。--round 可指定新一轮编号。复评中断后用原命令恢复，输入未变时复用已完成的对照轮。初始试验中断后检查记录并用新轮次重试。预览不替换技能，但会产生调用和框架经验。
+每个试验目录中的 sources 保存会话，base 保存基线，executions 和 editor 保存运行信息，runs 保存原生候选和判断，library 保存有依据的经验。report.json 记录任务状态和各任务开始前的经验数量。框架可能不保留新经验，也可能保留原版。任务状态 ok 代表流程完成。具体是否发生回退需核对原生 summary.json。不同试验使用各自的经验库。

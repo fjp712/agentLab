@@ -1,14 +1,14 @@
 # Agent Lab
 
-用 [Harness²](https://github.com/google-research/harness2) 和 Codex CLI 联合分析一个技能最近七个自然日的本机 Codex 历史。只按手动命令运行。试答阶段不操作业务系统。
+手动指定一个 Skill，将最近七个自然日的相关 Codex 会话交给 [Harness²](https://github.com/google-research/harness2) 逐组模拟。每组从同一份基线开始，原生调度器组织提议、试用、组合和反思，后续任务可以读取此前保留的经验。
 
 ~~~sh
 ./agentlab --skill verify-implementation
 ~~~
 
-**这条命令可能修改已安装的 SKILL.md。** 框架明确支持最终改动时，程序先备份原文件，再替换并校验。遇到 `confounded` 会自动拆分候选，每项独立对照三轮，由 Harness² 汇总三轮回答。仅合并汇总为 `helped` 且单轮无 `hurt` 的改动，再按同样规则复测和汇总。只看建议可加 `--preview`。未获得明确支持时原文件不变。
+需要 uv、已登录的 Codex CLI 和排除线程配置。命令使用外部模型。**模型可读取完整 Skill 与匹配会话中的原文、工具结果、代码、凭据和内嵌图片。** 仅在信任所选模型接收这些内容时使用。模拟不会重放历史命令、访问业务系统或自动替换已安装技能。
 
-初次使用需安装 uv、登录 Codex CLI，并指定要排除的会话。详见[命令与回滚](docs/cycle.md)、[实测记录](docs/project-status.md)和[路线图](docs/roadmap.md)。
+[命令与数据范围](docs/cycle.md) · [当前状态](docs/project-status.md) · [路线图](docs/roadmap.md) · [论文第 2 章](https://arxiv.org/pdf/2610.14224#page=4)
 
 ## 离线检查
 
