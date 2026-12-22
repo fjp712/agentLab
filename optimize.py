@@ -11,7 +11,7 @@ from harness2.core.schedule import run_domain
 from harness2.core.spec import BenchPrompts, BenchSpec, ChannelSpec
 from harness2.demo import DemoAdapter
 from harness2.substrate.codex import CodexSubstrate
-from cases import sample_ids, inputs
+from cases import DISPLAY, sample_ids, inputs
 from replay import SKILL, run_batch
 from runner import invoke
 
@@ -109,6 +109,10 @@ class NaturalEditor(Proposer):
 键 general 和 domain 各为一条中文补充检查建议，分别关注通用证据和字段类型权限。
 每条 10 到 80 个中文字符，仅用中文和中文标点。禁止工具、链接、编号和具体样例答案。
 即使全通过也仅提出可供验证的建议，不声称存在缺陷。\n"""
+                        if self.adapter.training[0] in DISPLAY:
+                            prompt = prompt.replace(
+                                "字段类型权限", "数值方向的显示要求"
+                            ).replace("静态字段", "静态显示")
                         data, meta = invoke(
                             prompt
                             + path.read_text()

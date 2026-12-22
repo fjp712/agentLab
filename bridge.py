@@ -7,7 +7,7 @@ import json
 from collections import Counter
 from pathlib import Path
 
-from cases import ALL, EXTRA
+from cases import PREVIOUS, EXTRA
 from history import FORMAT, report
 from jev import categories, parse
 from optimize import optimize
@@ -15,6 +15,7 @@ from pilot import assess, collect
 from replay import digest, snapshot, write
 
 FOCUS = {
+    "direction": "检查方向图标和数值区是否重复表达下降，核对原始显示字符。",
     "value": "检查字段类型差异以及零值和布尔值。",
     "visibility": "区分无权限时字段缺失与字段存在但值为空。",
     "presence": "区分字段缺失、同名前缀和空值。",
@@ -40,7 +41,7 @@ def route(paths, history, use_jev=False):
             kind, _, topic = issue["group"].partition("/")
             for event in issue["events"]:
                 sample = event["sample"]
-                case = ALL.get(sample)
+                case = PREVIOUS.get(sample)
                 if (
                     not case
                     or event["role"] != "baseline"
@@ -164,7 +165,9 @@ def main():
     args = p.parse_args()
     text = snapshot(args.skill)
     plan = route(args.p2, args.history, args.jev)
-    token = digest(json.dumps([plan, text, args.model, ALL, FOCUS], sort_keys=True))
+    token = digest(
+        json.dumps([plan, text, args.model, PREVIOUS, FOCUS], sort_keys=True)
+    )
     if args.action == "preview":
         print(
             json.dumps(plan, ensure_ascii=False, indent=2),

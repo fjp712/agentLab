@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 import uuid
 
-from cases import ALL, CATALOG, sample_ids
+from cases import catalog_for, ALL, CATALOG, sample_ids
 from events import ingest
 from optimize import optimize
 from replay import digest, replay, run_batch, snapshot, write
@@ -70,7 +70,10 @@ def assess(root, model, suite=None):
         for role, name in zip(ROLES, ("original.md", "candidate.md"))
     }
     lock = {k: digest(v) for k, v in skills.items()}
-    lock.update(model=model, catalog=digest(json.dumps(ALL if suite else CATALOG)))
+    lock.update(
+        model=model,
+        catalog=digest(json.dumps(catalog_for(suite["opt"]) if suite else CATALOG)),
+    )
     with (root / "lock.json").open("x") as stream:
         json.dump(lock, stream)
     (root / "skill.diff").write_text(

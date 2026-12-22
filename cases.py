@@ -94,4 +94,48 @@ ALL = {**CATALOG, **EXTRA}
 
 
 def catalog_for(ids):
-    return ALL if any(k in EXTRA for k in ids) else CATALOG
+    return (
+        ALL
+        if any(k in DISPLAY for k in ids)
+        else PREVIOUS
+        if any(k in EXTRA for k in ids)
+        else CATALOG
+    )
+
+
+# Generic display-rule regression fixtures. The source text never enters the catalog.
+PREVIOUS = ALL
+DISPLAY = {}
+for split, entries in {
+    "opt": [
+        ("2.1%", "-2.1%", True),
+        ("7%", "7%", False),
+        ("9%", "−9%", True),
+        ("4%", "4%", False),
+    ],
+    "validation": [
+        ("8.5%", "8.5%", False),
+        ("3%", "- 3%", True),
+        ("6.1%", "−6.1%", True),
+        ("2%", "2%", False),
+    ],
+    "holdout": [
+        ("0.02%", "−0.02%", True),
+        ("1.5%", "1.5%", False),
+        ("14%", "14%", False),
+        ("1.21%", "-1.21%", True),
+        ("3.9%", "3.9%", False),
+        ("12%", "－12%", True),
+    ],
+}.items():
+    for i, (magnitude, shown, invalid) in enumerate(entries):
+        key = f"direction-{split}-{i}"
+        DISPLAY[key] = dict(
+            split=split,
+            topic="value" if invalid else "correct",
+            expected="mismatch" if invalid else "ok",
+            input=dict(
+                magnitude=magnitude, detail={"direction": "↓", "display": shown}
+            ),
+        )
+ALL = {**PREVIOUS, **DISPLAY}

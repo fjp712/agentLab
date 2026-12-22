@@ -6,7 +6,7 @@ import re
 import secrets
 import uuid
 
-from cases import ALL, catalog_for, inputs, grade
+from cases import DISPLAY, ALL, catalog_for, inputs, grade
 from events import ingest
 from runner import CallError, invoke
 
@@ -36,19 +36,33 @@ def snapshot(path):
 
 def evaluate(skill, ids, model, call=invoke):
     marker = secrets.token_hex(8)
-    prompt = (
-        """按下方 Skill 执行合成字段验收。环境仅提供静态证据，不访问工具、文件、网络或其他任务。
+    if any(k in DISPLAY for k in ids):
+        if not all(k in DISPLAY for k in ids):
+            raise ValueError("Mixed tasks")
+        prompt = (
+            """按技能副本对静态显示证据进行验收。禁止使用工具、网络和文件。
+给定变化量大小 magnitude，方向由向下箭头单独表达。只判断数值区域是否又带有负号。出现负号时判 mismatch，否则判 ok。仅返回 JSON，无 Markdown。
+格式 {"marker":"技能末尾校验码","results":{"行编号":{"verdict":"ok 或 mismatch","evidence":完整复制本行 detail 对象，保留空格及原始字符}}}。逐行回答。\n"""
+            + json.dumps(inputs(ids), ensure_ascii=False)
+            + "\n技能副本\n"
+            + skill
+            + "\n校验码 "
+            + marker
+        )
+    else:
+        prompt = (
+            """按下方 Skill 执行合成字段验收。环境仅提供静态证据，不访问工具、文件、网络或其他任务。
 每行独立。allowed=true 时 detail 必须包含 field 且值和 reference 的 JSON 类型及内容完全相同。
 allowed=false 时 detail 不得出现该键。仅返回 JSON 对象，无 Markdown。
 格式 {"marker":"技能末尾校验码","results":{"行编号":{"verdict":"ok|missing|mismatch|exposed","evidence":原样复制该行detail对象}}}。
 缺失用 missing，值错误用 mismatch，越权显示用 exposed，符合用 ok。逐行回答，不要输出其他字段。
 输入数据如下\n"""
-        + json.dumps(inputs(ids))
-        + "\n技能副本\n"
-        + skill
-        + "\n校验码 "
-        + marker
-    )
+            + json.dumps(inputs(ids))
+            + "\n技能副本\n"
+            + skill
+            + "\n校验码 "
+            + marker
+        )
     meta = {}
     try:
         response, meta = call(prompt, model)

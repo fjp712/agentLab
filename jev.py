@@ -7,11 +7,14 @@ import os
 import re
 from pathlib import Path
 
+from daily import SUMMARIES
 from history import FORMAT, report
 
 MODEL = "jev-latest"
 HOST = "api.typesafe.ai"
+
 LABELS = {
+    **SUMMARIES,
     "verification": "验收遗漏或缺少支持结论的证据",
     "scope": "需要重新对齐工作范围",
     "tool": "工具选择或使用需要纠正",
@@ -74,7 +77,9 @@ def payload(label):
         "questions": {
             "route": {
                 "type": "choice",
-                "instructions": "这条线索最直接涉及哪一种工作改进？信息不足时选 other。",
+                "instructions": "这项需求应该路由到哪类工作？核对显示或行为是否符合标准属于验收。"
+                if label in SUMMARIES
+                else "这条线索最直接涉及哪一种工作改进？信息不足时选 other。",
                 "criteria": OPTIONS,
             }
         },
