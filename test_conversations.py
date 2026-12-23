@@ -43,6 +43,30 @@ class Archive(TestCase):
     def tasks(self):
         return list(collect(self.base, {"c" * 36}, "audit", self.day))
 
+    def test_global_without_skill_mentions(self):
+        msg = dict(type="message", role="user", content="unrelated")
+        self.file("a", [msg])
+        self.file("b", [msg], archive=True)
+        self.file("c", [msg])
+        self.file("d", [msg], parent="c")
+        self.file("e", [msg], day=15)
+        self.file("f", [msg], source={"subagent": {"other": "guardian"}})
+        tasks = dict(collect(self.base, {"c" * 36}, None, self.day))
+        self.assertEqual({t["root"] for t in tasks.values()}, {"a" * 36, "b" * 36})
+
+    def test_project_scope(self):
+        project = self.root / "repo"
+        for key, cwd in [("a", project), ("b", project / "app"), ("d", self.root / "repo2"),
+                         ("e", project / ".." / "other"), ("f", None)]:
+            path = self.file(key, [dict(type="message", role="user", content="request")])
+            meta, rest = path.read_text().split("\n", 1)
+            data = json.loads(meta)
+            if cwd:
+                data["payload"]["cwd"] = str(cwd)
+            path.write_text(serial(data) + "\n" + rest)
+        tasks = dict(collect(self.base, {"skip"}, None, self.day, project=project))
+        self.assertEqual({t["root"] for t in tasks.values()}, {"a" * 36, "b" * 36})
+
     def test_family(self):
         msg = dict(type="message", role="user", content="Same")
         self.file(
@@ -62,6 +86,20 @@ class Archive(TestCase):
         self.assertEqual(tasks[0][1]["events"], 5)
         self.assertEqual(tasks[0][1]["content"].count("Same"), 2)
         self.assertIn("raw code; {}", tasks[0][1]["content"])
+
+    def test_thirty_day_window(self):
+        msg = dict(type="message", role="user", content="audit")
+        self.file("a", [msg], day=15)
+        self.file("b", [msg], day=16, archive=True)
+        self.file("d", [msg], day=22)
+        def scan(days):
+            return [t["root"] for _, t in collect(
+                self.base, {"c" * 36}, "audit", date(2027, 1, 14), days=days
+            )]
+        self.assertEqual(scan(30), ["b" * 36, "d" * 36])
+        self.assertEqual(scan(7), [])
+        with self.assertRaises(ValueError):
+            scan(0)
 
     def test_exclusions(self):
         msg = dict(type="message", role="user", content="audit")

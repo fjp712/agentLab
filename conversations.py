@@ -1,5 +1,6 @@
 """One Harness² task per Codex conversation tree, with a line-addressable archive."""
 
+from pathlib import Path
 from datetime import date, timedelta
 import hashlib
 import json
@@ -38,13 +39,16 @@ def mentions(payload, target):
     return False
 
 
-def collect(base, excluded, target, today=None):
+def collect(base, excluded, target, today=None, *, days=7, project=None):
     if not excluded:
         raise ValueError("Missing excluded threads")
+    if days < 1:
+        raise ValueError("Expected a positive number of days")
+    today = today or date.today()
     records = {}
-    for n in reversed(range(7)):
+    for n in reversed(range(days)):
         for _, p in sessions(
-            base, (today or date.today()) - timedelta(days=n), excluded
+            base, today - timedelta(days=n), excluded
         ):
             with p.open() as stream:
                 meta = json.loads(next(stream))["payload"]
@@ -54,7 +58,12 @@ def collect(base, excluded, target, today=None):
                     continue
                 tid = meta["id"]
                 parent = meta.get("parent_thread_id") or meta.get("forked_from_id")
-                if tid in excluded or parent in excluded:
+                # Keep excluded ancestors in the tree so descendants cannot re-enter.
+                cwd = Path(meta.get("cwd") or "")
+                outside = project is not None and (
+                    not cwd.is_absolute() or not cwd.resolve().is_relative_to(project)
+                )
+                if outside or tid in excluded or parent in excluded:
                     records[tid] = (parent, None, False)
                     continue
                 lines = []
@@ -65,7 +74,7 @@ def collect(base, excluded, target, today=None):
                     if row["type"] == "response_item":
                         if data.get("type") == "reasoning":
                             continue
-                        hit |= mentions(data, target)
+                        hit |= target is None or mentions(data, target)
                     elif row["type"] == "event_msg":
                         if data.get("type") == "token_count":
                             continue
@@ -115,7 +124,7 @@ def index(task, target):
         p = row["payload"]
         if row["type"] != "response_item":
             continue
-        if mentions(p, target):
+        if target is not None and mentions(p, target):
             entries.append(f"Skill reference at event {i} in {tid}")
         if p.get("role") == "user" or p.get("type") == "agent_message":
             content = p.get("content", [])
@@ -134,6 +143,6 @@ def index(task, target):
                         else f"{i} {tid} read full message via archive"
                     )
     return (
-        f"Root {task['root']}. {len(lines)} events, {len(images)} images. Event format [thread,parent,original line,record]. User/delegation and Skill reference index (see archive for full events):\n"
+        f"Root {task['root']}. {len(lines)} events, {len(images)} images. Event format [thread,parent,original line,record]. User/delegation index (see archive for full events):\n"
         + "\n".join(entries)
     )

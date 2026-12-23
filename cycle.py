@@ -1,6 +1,7 @@
-"""Manual seven-day optimization and rollback."""
+"""Manual optimization and rollback."""
 
 import argparse
+from datetime import date
 import os
 import re
 
@@ -40,18 +41,22 @@ def resolve_skill(value):
 
 
 def main():
-    from stream import run
-    from stream import frozen
+    from stream import GLOBAL, frozen, run
 
     parser = argparse.ArgumentParser(
-        description="Run a single offline Harness² task without changing installed Skills."
+        description="Run a single offline Harness² task without changing installed files."
     )
     parser.add_argument(
         "--root",
         type=Path,
         default=Path.home() / "Library/Application Support/AgentLab/weekly",
     )
-    parser.add_argument("--skill", required=True, help="Skill name or SKILL.md path")
+    target = parser.add_mutually_exclusive_group(required=True)
+    target.add_argument(
+        "--agents", nargs="?", const=True, type=Path, metavar="AGENTS.md",
+        help="Optimize global rules or a project AGENTS.md using project conversations",
+    )
+    target.add_argument("--skill", help="Skill name or SKILL.md path")
     parser.add_argument("--model", default="gpt-6.3-astra")
     parser.add_argument("--round", default="1")
     parser.add_argument("--exclude", action="append", default=[])
@@ -68,10 +73,30 @@ def main():
         help="Use frozen baseline and conversation files from a previous stream.",
     )
     mode.add_argument("--rollback", metavar="TRIAL")
+    parser.add_argument(
+        "--days", type=int, help="Local calendar days including today (default: 7)"
+    )
     args = parser.parse_args()
+    if args.days is not None:
+        if args.days < 1 or args.days > date.today().toordinal():
+            parser.error("--days must be a positive calendar window")
+        if args.from_stream or args.rollback:
+            parser.error("--days applies only to live conversation discovery")
     os.umask(0o077)
     root = private(args.root)
-    path = resolve_skill(args.skill)
+    project = None
+    if args.agents:
+        if args.rollback or args.baseline_backup or args.from_stream:
+            parser.error("Backup, stream and rollback options are Skill-only")
+        path = Path.home() / ".codex/AGENTS.md"
+        if args.agents is not True:
+            path = args.agents.expanduser()
+            if path.resolve() != Path.home() / ".codex/AGENTS.md":
+                project = path.resolve().parent
+        if path.name != "AGENTS.md" or not path.is_file() or path.is_symlink():
+            parser.error("Expected a regular AGENTS.md")
+    else:
+        path = resolve_skill(args.skill)
     if args.rollback and args.preview:
         parser.error("Cannot roll back in preview")
     if args.rollback:
@@ -88,22 +113,31 @@ def main():
         parser.error(
             "Supply --exclude THREAD or use excluded-threads.txt in the private run directory"
         )
-    skill = path.read_bytes().decode()
+    domain = GLOBAL if args.agents else path.parent.name
+    if project:
+        domain = f"project-{digest(str(project))[:24]}.AGENTS.md"
+    baseline = path.read_bytes().decode()
     if args.baseline_backup:
         if not re.fullmatch("[a-f0-9]{64}", args.baseline_backup):
             parser.error("Invalid backup trial")
         folder = root / args.baseline_backup
         report = json.loads((folder / "report.json").read_text())
-        skill = (folder / "backup.md").read_bytes().decode()
-        if report["path"] != str(path) or report["base"] != digest(skill):
+        baseline = (folder / "backup.md").read_bytes().decode()
+        if report["path"] != str(path) or report["base"] != digest(baseline):
             parser.error("Backup mismatch")
     if args.from_stream:
-        skill, tasks = frozen(root, args.from_stream, path.parent.name, excluded)
+        baseline, tasks = frozen(root, args.from_stream, domain, excluded)
     else:
         tasks = dict(
-            collect(Path.home() / ".codex/sessions", excluded, path.parent.name)
+            collect(
+                Path.home() / ".codex/sessions",
+                excluded,
+                None if args.agents else domain,
+                days=args.days or 7,
+                project=project,
+            )
         )
-    print(run(root, path.parent.name, skill, args.model, tasks, args.round))
+    print(run(root, domain, baseline, args.model, tasks, args.round))
 
 
 if __name__ == "__main__":

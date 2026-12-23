@@ -3,7 +3,7 @@ from unittest import TestCase
 from unittest.mock import patch
 from tempfile import TemporaryDirectory
 import json
-from stream import run, frozen
+from stream import run, frozen, GLOBAL
 from conversations import serial, digest
 from archive_reader import manifest
 
@@ -67,6 +67,47 @@ class Stream(TestCase):
         mock = patch("stream.invoke", fake)
         self.addCleanup(mock.stop)
         mock.start()
+
+    def test_agents_command(self):
+        from cycle import main
+        config = self.root / ".codex"
+        config.mkdir()
+        original = config / "AGENTS.md"
+        original.write_text("Report.\n")
+        output = self.root / "private"
+        args = ["agentlab", "--agents", "--root", str(output), "--exclude", "skip"]
+        with patch("sys.argv", args), patch("cycle.Path.home", return_value=self.root), patch(
+            "cycle.collect", return_value=samples("one")
+        ) as collect:
+            main()
+        self.assertIsNone(collect.call_args.args[2])
+        self.assertEqual(collect.call_args.kwargs["days"], 7)
+        self.assertEqual(original.read_text(), "Report.\n")
+        self.assertEqual(len(list(output.glob("*/AGENTS.md"))), 1)
+
+    def test_project_command(self):
+        from cycle import main
+        project = self.root / "repository"
+        project.mkdir()
+        original = project / "AGENTS.md"
+        original.write_text("Report.\n")
+        output = self.root / "private"
+        args = ["agentlab", "--agents", str(original), "--root", str(output), "--exclude", "skip"]
+        with patch("sys.argv", args), patch("cycle.collect", return_value=samples("one")) as collect:
+            main()
+        self.assertEqual(collect.call_args.kwargs["project"], project.resolve())
+        self.assertEqual(original.read_text(), "Report.\n")
+        candidate, = output.glob("*/AGENTS.md")
+        self.assertEqual(candidate.read_text(), "Check sources. Report.\n")
+        self.assertTrue(json.loads(candidate.with_name("report.json").read_text())["domain"].startswith("project-"))
+
+    def test_global(self):
+        folder = run(self.root, GLOBAL, "Report.\n", "m", samples("a", "b"), "1")
+        self.assertEqual((folder / "AGENTS.md").read_text(), "Check sources. Report.\n")
+        self.assertEqual((folder / "base/AGENTS.md").read_text(), "Report.\n")
+        self.assertIn("candidate/AGENTS.md", (folder / "changes.diff").read_text())
+        self.assertFalse(any(p.endswith("SKILL.md") for files in self.calls for p in files))
+        self.assertEqual(len(self.calls), 8)
 
     def test_single(self):
         tasks = samples("a", "b", "c", "d", "e")

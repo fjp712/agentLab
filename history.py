@@ -1,4 +1,4 @@
-"""Seven-day active and archived Codex rollout discovery."""
+"""Daily active and archived Codex rollout discovery."""
 
 import re
 import hashlib
